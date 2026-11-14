@@ -205,10 +205,36 @@ def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None)
     """Walk open drafts; approve (or, in dry_run, report) the ones that pass."""
     from app.models.models import B2BLead, EmailDraft
     rep = {"window_open": in_window(now), "room": room(db), "approved": [], "would_approve": [],
-           "held_markers": [], "blocked_content": [], "blocked_lead": [], "skipped_dup_lead": 0}
+           "held_markers": [], "blocked_content": [], "blocked_lead": [], "skipped_dup_lead": 0,
+           "skipped_dup_address": 0}
     drafts = (db.query(EmailDraft).filter(EmailDraft.status.in_(CANDIDATE_STATUSES))
               .order_by(EmailDraft.created_at.asc(), EmailDraft.id.asc()).all())
     seen = set()
+    # 14 Nov 2026: dedupe by RECIPIENT ADDRESS, not just by lead. 26 leads shared
+    # hello@more.in and each got its own draft, so the same inbox could be
+    # contacted 26 times. One decision per mailbox, whatever the lead count.
+    seen_addr = set()
+    addr_blocked = set()
+    for (raw,) in (db.query(B2BLead.email)
+                   .join(EmailDraft, EmailDraft.lead_id == B2BLead.id)
+                   .filter(EmailDraft.status.in_(LIVE_APPROVED),
+                           B2BLead.email.isnot(None))):
+        if raw:
+            addr_blocked.add(raw.strip().lower())
+    try:
+        from datetime import timedelta
+        gap_h = float(os.getenv("EMAIL_LEAD_MIN_GAP_HOURS", "72") or 72)
+        cutoff = datetime.utcnow() - timedelta(hours=gap_h)
+        for (raw,) in (db.query(B2BLead.email)
+                       .join(EmailDraft, EmailDraft.lead_id == B2BLead.id)
+                       .filter(EmailDraft.status == "SENT",
+                               EmailDraft.sent_at.isnot(None),
+                               EmailDraft.sent_at >= cutoff,
+                               B2BLead.email.isnot(None))):
+            if raw:
+                addr_blocked.add(raw.strip().lower())
+    except Exception:  # a broken gap read must not stop approvals
+        pass
     budget = rep["room"] if limit is None else min(rep["room"], limit)
     for d in drafts:
         verdict, why = content_check(d.subject, d.body)
@@ -222,10 +248,15 @@ def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None)
                                           EmailDraft.status.in_(LIVE_APPROVED)).first():
             rep["skipped_dup_lead"] += 1; continue
         lead = db.query(B2BLead).filter(B2BLead.id == d.lead_id).first()
+        addr = ((d.recipient or getattr(lead, "email", "") or "") or "").strip().lower()
+        if addr and (addr in seen_addr or addr in addr_blocked):
+            rep["skipped_dup_address"] += 1; continue
         ok, why = lead_check(db, lead, d.recipient or "")
         if not ok:
             rep["blocked_lead"].append((d.id, why)); continue
         seen.add(d.lead_id)
+        if addr:
+            seen_addr.add(addr)
         rep["would_approve"].append(d.id)
         if dry_run or not enabled() or not rep["window_open"] or len(rep["approved"]) >= budget:
             continue
