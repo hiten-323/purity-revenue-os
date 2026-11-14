@@ -3554,8 +3554,8 @@ def _silent_verify_and_enrich(lead_ids: list[int]):
                 email_channel_ok = is_channel_approved(_db, lead.division or lead.segment, "email")
                 if early and email_ok and email_channel_ok:
                     exists = _db.query(_EmailDraft).filter(
-                        _EmailDraft.lead_id == lead.id,
-                        _EmailDraft.status.in_(["PENDING", "APPROVED", "FOUNDER_APPROVED", "SENT", "EDITED"]),
+                        EmailDraft.lead_id == lead.id,
+                        EmailDraft.status.in_(["PENDING", "APPROVED", "FOUNDER_APPROVED", "SENT", "EDITED"]),
                     ).first()
                     if not exists:
                         subject, body = generate_b2b_pitch_email(lead)
@@ -3735,11 +3735,30 @@ def sync_email_replies(days: int = 7, db: Session = Depends(get_db)):
     if not pw or pw.strip() in ("", "your_zoho_app_password_here"):
         return {"status": "skipped", "reason": "ZOHO_APP_PASSWORD not configured", "replies_found": 0}
 
+    # 14 Nov 2026: the auto-draft block below builds EmailDraft(...) but this
+    # function never imported it, so every classified human reply died
+    # with NameError and produced no answer draft.
+    from app.models.models import EmailDraft
+
     contacted = db.query(B2BLead).filter(
         B2BLead.email.isnot(None), B2BLead.email != "",
         B2BLead.status.in_(["INTRO_EMAIL_SENT", "EMAIL_SENT", "WHATSAPP_SENT", "AI_CALLED", "FOUNDER_CALLED"]),
     ).all()
     by_email = {(l.email or "").strip().lower(): l for l in contacted}
+
+    # 14 Nov 2026: status does not advance on send, so the five statuses above
+    # matched almost nobody — today's 10 recipients are all still DISCOVERED and
+    # any reply from them would have been dropped silently. "We have a SENT
+    # draft to this address" is the authoritative evidence of contact.
+    _sent_ids = {row[0] for row in db.query(EmailDraft.lead_id)
+                 .filter(EmailDraft.status == "SENT",
+                         EmailDraft.sent_at >= datetime.utcnow() - timedelta(days=max(days, 7)))
+                 .distinct().all() if row[0]}
+    if _sent_ids:
+        for _l in db.query(B2BLead).filter(B2BLead.id.in_(_sent_ids)).all():
+            _addr = (_l.email or "").strip().lower()
+            if _addr:
+                by_email.setdefault(_addr, _l)
     if not by_email:
         return {"status": "ok", "replies_found": 0, "message": "No contacted leads to match"}
 
@@ -3761,6 +3780,15 @@ def sync_email_replies(days: int = 7, db: Session = Depends(get_db)):
             sender = parseaddr(hdr.get("From", ""))[1].strip().lower()
             lead = by_email.get(sender)
             if lead and lead.status != "REPLIED":
+                # The scan fetched headers only; the intent block needs the whole
+                # message (msg.is_multipart / msg.items / msg.get_payload). `msg`
+                # was never assigned here, so every matched reply died with a
+                # NameError inside the handler. Fetch the body for matches only.
+                try:
+                    _, _full = M.fetch(i, "(RFC822)")
+                    msg = email_lib.message_from_bytes(_full[0][1])
+                except Exception:
+                    msg = hdr
                 before = lead.status
                 lead.status = "REPLIED"
                 lead.last_updated = datetime.utcnow()
@@ -8806,13 +8834,24 @@ def bg_send_emails(email_details: list[dict]):
                 db.commit()
                 continue
 
-            # Verify cryptographic payload hash match
+            # Verify cryptographic payload hash match.
+            # 14 Nov 2026: hash the STORED DRAFT, not the request body. The
+            # approval hash was computed over draft.subject/draft.body, so
+            # hashing the caller's copy compared two different documents and
+            # failed 42 legitimate sends as "tampering" whenever the request
+            # was re-serialised or edited after approval. The draft is the
+            # approved document; the request is only transport for draft_id.
+            if (detail.get("subject") or "").strip() != (draft.subject or "").strip() \
+                    or (detail.get("body") or "").strip() != (draft.body or "").strip():
+                logging.warning(
+                    "approve-and-send request content differs from draft %s; "
+                    "sending the approved draft content", draft_id)
             payload = {
                 "opportunity_id": draft.opportunity_id or 0,
                 "type": "email",
                 "recipient": lead.email or "",
-                "subject": detail["subject"],
-                "body": detail["body"],
+                "subject": draft.subject or "",
+                "body": draft.body or "",
                 "channel": "zoho",
                 "expected_margin": float(app_req.expected_margin or 0.0)
             }
@@ -8852,8 +8891,8 @@ def bg_send_emails(email_details: list[dict]):
                 to_email=lead.email or "",
                 to_name=lead.contact_name or lead.company,
                 company=lead.company,
-                subject=detail["subject"],
-                body=detail["body"],
+                subject=draft.subject or "",
+                body=draft.body or "",
                 lead_id=lead_id,
             )
             

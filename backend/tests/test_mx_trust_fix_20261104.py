@@ -49,8 +49,27 @@ def test_null_mx_is_refused(monkeypatch):
 
 
 def test_mx_pointing_at_bare_domain_is_refused(monkeypatch):
+    # 14 Nov 2026 Hiten "Allow those domains": refused when the self-MX allowance is off,
+    # and still refused with it on when nothing answers SMTP on port 25 (no live probe in tests).
     _fake(monkeypatch, ["ssktraders.in."])
+    monkeypatch.setenv("EMAIL_ALLOW_SELF_MX_SMTP", "0")
     assert es.domain_is_deliverable("info@ssktraders.in") is False
+    monkeypatch.setenv("EMAIL_ALLOW_SELF_MX_SMTP", "1")
+    es._SELFMX_CACHE.pop("ssktraders.in", None)
+    monkeypatch.setattr(es, "_smtp_answers", lambda *a, **k: False)
+    # 14 Nov 2026: a verdict needs a probe that could actually run. Pin the
+    # egress check to True so this asserts the "probe ran and refused" case.
+    monkeypatch.setattr(es, "_port25_egress_available", lambda *a, **k: True)
+    assert es.domain_is_deliverable("info@ssktraders.in") is False
+
+
+def test_bare_domain_mx_passes_when_allowed_and_smtp_answers(monkeypatch):
+    _fake(monkeypatch, ["ssktraders.in."])
+    monkeypatch.setenv("EMAIL_ALLOW_SELF_MX_SMTP", "1")
+    es._SELFMX_CACHE.pop("ssktraders.in", None)
+    monkeypatch.setattr(es, "_smtp_answers", lambda *a, **k: True)
+    monkeypatch.setattr(es, "_port25_egress_available", lambda *a, **k: True)
+    assert es.domain_is_deliverable("info@ssktraders.in") is True
 
 
 def test_dns_outage_defers_not_passes(monkeypatch):

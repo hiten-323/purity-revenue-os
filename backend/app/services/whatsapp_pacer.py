@@ -24,7 +24,8 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
-START, END = time(9, 30), time(20, 0)
+# 14 Nov 2026: aligned to the same 09:30-18:30 IST Mon-Sat control as email.
+START, END = time(9, 30), time(18, 30)
 GAP_MIN, GAP_MAX = 5 * 60, 15 * 60
 def _no_contact_days() -> float:
     try:
@@ -74,7 +75,7 @@ def max_per_day() -> int:
 
 def in_hours(now=None) -> bool:
     n = (now or datetime.now(IST)).astimezone(IST)
-    return n.weekday() <= 5 and START <= n.time() <= END
+    return n.weekday() <= 5 and START <= n.time() < END
 
 
 def _list_file(path) -> set:
@@ -120,6 +121,65 @@ def number_suppressed(number, block_files=None, strike_files=None) -> str:
     return ""
 
 
+def _recontact_days() -> int:
+    try:
+        import os
+        return max(0, int((os.getenv("WA_RECONTACT_DAYS") or "7").strip()))
+    except ValueError:
+        return 7
+
+
+def _recent_marketing_send(db, lead) -> str:
+    """Why this lead already had its one marketing template recently, or "".
+
+    Meta throttles marketing templates per recipient (131049) and repeated
+    sends to a non-engaging number damage the sender. One per lead every
+    WA_RECONTACT_DAYS, unless the prospect wrote to us since (a reply opens the
+    24h service window, which this function treats as eligible).
+    """
+    days = _recontact_days()
+    if days <= 0:
+        return ""
+    from datetime import datetime, timedelta
+    from app.models.models import OutboundWhatsApp, WorkflowEvent
+    lead_id = getattr(lead, "id", None)
+    if not lead_id:
+        return ""
+    since = datetime.utcnow() - timedelta(days=days)
+    # A provider failure must also cool down: re-sending the same throttled
+    # template immediately is how 131049 turns into a dead sender number.
+    try:
+        import os as _os
+        cool = max(0, int((_os.getenv("WA_BLOCK_COOLDOWN_HOURS") or "72").strip()))
+    except ValueError:
+        cool = 72
+    if cool > 0:
+        failed = db.query(OutboundWhatsApp).filter(
+            OutboundWhatsApp.lead_id == lead_id,
+            OutboundWhatsApp.status == "FAILED",
+            OutboundWhatsApp.created_at >= datetime.utcnow() - timedelta(hours=cool),
+        ).order_by(OutboundWhatsApp.created_at.desc()).first()
+        if failed is not None:
+            return (f"cooling down after a provider failure at "
+                    f"{failed.created_at:%Y-%m-%d %H:%M} UTC (WA_BLOCK_COOLDOWN_HOURS={cool})")
+    last = db.query(OutboundWhatsApp).filter(
+        OutboundWhatsApp.lead_id == lead_id,
+        OutboundWhatsApp.status.in_(("QUEUED_TO_KLAVIYO", "SENT", "DELIVERED", "READ")),
+        OutboundWhatsApp.created_at >= since,
+    ).order_by(OutboundWhatsApp.created_at.desc()).first()
+    if last is None:
+        return ""
+    replied = db.query(WorkflowEvent.id).filter(
+        WorkflowEvent.lead_id == lead_id,
+        WorkflowEvent.event_type.in_(("WHATSAPP_REPLIED", "WHATSAPP_INBOUND")),
+        WorkflowEvent.occurred_at >= last.created_at,
+    ).first()
+    if replied is not None:
+        return ""
+    return (f"one marketing WhatsApp per {days} days: last template sent "
+            f"{last.created_at:%Y-%m-%d %H:%M} UTC and no reply since")
+
+
 def eligible(db, lead) -> tuple[bool, str]:
     from app.models.models import WorkflowEvent
     from app.services.outbound_cohort import _cold_outreach_enabled, failed_or_blocked_whatsapp, on_allow_list
@@ -128,6 +188,9 @@ def eligible(db, lead) -> tuple[bool, str]:
         return False, "lead is outside the WhatsApp allow-list"
     if failed_or_blocked_whatsapp(lead, db):
         return False, "a failed or blocked WhatsApp row must not be retried"
+    recent = _recent_marketing_send(db, lead)
+    if recent:
+        return False, recent
     ok, why = consent_check(lead)            # EXPLICIT, bound number, not REVOKED/DNC/supplier
     if not ok:
         return False, why

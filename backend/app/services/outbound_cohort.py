@@ -45,6 +45,21 @@ def _cold_outreach_enabled() -> bool:
     }
 
 
+def _call_cold_enabled() -> bool:
+    """Voice is stricter than email: cold dialling needs its own opt-in.
+
+    B2B_COLD_OUTREACH_ENABLED authorises cold *email*. Reusing it for voice
+    silently made AI_CALLING_ENABLED mean 'ring every cold lead', which no
+    consent record covers. Default OFF: calls stay consent-gated unless an
+    operator deliberately sets AI_CALL_COLD_ENABLED=1.
+    """
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    return (os.getenv("AI_CALL_COLD_ENABLED", "0") or "0").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 _DNC_REASON_BLOCK_TOKENS = (
     "SYNTHETIC", "NON_COFFEE", "SHARED_DIRECTORY", "INVALID_NUMBER",
     "DEAD_SERIES", "WRONG_NUMBER", "SUPPLIER", "HOLD", "ASKED TO STOP",
@@ -107,11 +122,30 @@ def failed_or_blocked_whatsapp(lead, db) -> bool:
     if not _queryable(db) or not getattr(lead, "id", None):
         return True
     from app.models.models import OutboundWhatsApp
-    row = db.query(OutboundWhatsApp.id).filter(
+
+    # 13 Nov 2026: a provider throttle (Meta 131049) or a missing provider event
+    # is transient, not a consent fact. Those rows stop blocking a retry after
+    # WA_BLOCK_COOLDOWN_HOURS (default 72). Consent/DNC blocks stay permanent.
+    try:
+        hours = max(0, int((__import__("os").getenv("WA_BLOCK_COOLDOWN_HOURS") or "72").strip()))
+    except ValueError:
+        hours = 72
+
+    q = db.query(OutboundWhatsApp.id).filter(
         OutboundWhatsApp.lead_id == lead.id,
         OutboundWhatsApp.status.in_(tuple(FAILED_OR_BLOCKED)),
-    ).first()
-    return row is not None
+    )
+    if hours > 0:
+        from datetime import datetime, timedelta
+        fresh = datetime.utcnow() - timedelta(hours=hours)
+        from sqlalchemy import or_, and_
+        q = q.filter(or_(
+            and_(OutboundWhatsApp.status.in_(
+                ("BLOCKED_PROVIDER_CONSENT", "BLOCKED_DNC"))),
+            and_(OutboundWhatsApp.status.in_(("FAILED", "BLOCKED_NO_PROVIDER_EVENT")),
+                 OutboundWhatsApp.created_at >= fresh),
+        ))
+    return q.first() is not None
 
 
 def _separate_call_authorization(lead, db) -> bool:
@@ -139,7 +173,7 @@ def _separate_call_authorization(lead, db) -> bool:
 
 def call_refusal(lead, db=None) -> str | None:
     """Why this lead must not be dialled. None means the dial may proceed."""
-    if _cold_outreach_enabled():
+    if _cold_outreach_enabled() and _call_cold_enabled():
         bad = _cold_lead_safety_refusal(lead)
         if bad:
             return bad
@@ -155,6 +189,9 @@ def call_refusal(lead, db=None) -> str | None:
         if sup:
             return sup
         return None
+    from app.services.outbound_calling_policy import public_listing_enabled, public_listing_refusal
+    if public_listing_enabled() and not on_allow_list(lead):
+        return public_listing_refusal(lead, db)
     if not on_allow_list(lead):
         return "lead is outside the calling allow-list"
     from app.services.gate1_holds import nudge_blocked
@@ -216,7 +253,7 @@ def whatsapp_refusal(lead, db=None) -> str | None:
     if not ok:
         return why
     if not in_hours():
-        return "outside 09:30-20:00 IST Mon-Sat"
+        return "outside 09:30-18:30 IST Mon-Sat"
     ok, why = slot_free(db)
     if not ok:
         return why

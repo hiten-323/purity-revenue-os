@@ -130,6 +130,76 @@ class OutreachEmail:
 
 
 _DOMAIN_CHECK_STATE = {"unavailable": False}
+import time
+
+_SELFMX_CACHE: dict[str, bool] = {}
+
+_PORT25_EGRESS = {"checked": 0.0, "ok": None}
+
+
+def _port25_egress_available(timeout: float = 4.0) -> bool:
+    """Can this host open ANY outbound TCP/25 connection?
+
+    14 Nov 2026: Hostinger drops outbound port 25 at the network level (no
+    local firewall rule; 443/587 fine; 25 to 1.1.1.1 and to Google both time
+    out). When egress is blocked, a port-25 probe proves nothing about the
+    recipient, so callers must fail OPEN instead of rejecting the domain.
+    Cached for 10 minutes: the answer is a property of the host, not the lead.
+    """
+    import socket
+
+    now = time.monotonic()
+    if _PORT25_EGRESS["ok"] is not None and now - _PORT25_EGRESS["checked"] < 600:
+        return bool(_PORT25_EGRESS["ok"])
+    ok = False
+    for host in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.create_connection((host, 25), timeout=timeout):
+                ok = True
+                break
+        except OSError:
+            continue
+    _PORT25_EGRESS.update(ok=ok, checked=now)
+    return ok
+
+
+def _selfmx_allowed(domain: str, egress_ok: bool, probe_ok: bool) -> tuple[bool, str]:
+    """Decide a self-MX domain from what the host could actually observe."""
+    if probe_ok:
+        return True, "self-MX answered 220 on port 25"
+    if not egress_ok:
+        return True, (
+            "self-MX accepted: outbound port 25 is blocked on this host, so the "
+            "probe proves nothing about the recipient")
+    return False, (
+        "MX points only at the bare web domain and no SMTP service answers on "
+        "port 25")
+
+
+
+def _smtp_answers(host: str, timeout: float = 8.0) -> bool:
+    """True when host greets on port 25 with an SMTP 220 banner.
+
+    14 Nov 2026: a self-MX (MX equal to the domain itself) is normal on
+    cPanel/Exim hosters and was being rejected as "a web host with no mail
+    server". Probed: hotelgreenpathankot.com and ssktraders.in both answer 220
+    on port 25. Ask the server instead of guessing from DNS shape.
+
+    The banner is rate-limited by some MTAs (greetdelay): a 4s read returned
+    nothing on hotelgreenpathankot.com, so allow the full timeout and one retry.
+    """
+    import socket
+
+    for attempt in range(2):
+        try:
+            with socket.create_connection((host, 25), timeout=timeout) as sock:
+                sock.settimeout(timeout)
+                if sock.recv(64).startswith(b"220"):
+                    return True
+        except OSError:
+            pass
+        time.sleep(1.0)
+    return False
 
 
 def domain_is_deliverable(email_addr: str, timeout: float = 5.0) -> bool:
@@ -172,9 +242,34 @@ def domain_is_deliverable(email_addr: str, timeout: float = 5.0) -> bool:
             _DOMAIN_CHECK_STATE["reason"] = "domain publishes a null MX (RFC 7505)"
             return False
         if all(h == domain for h in hosts):
-            # ssktraders.in pattern: "MX 0 <bare web domain>" with no mail server.
-            _DOMAIN_CHECK_STATE["reason"] = "MX points only at the bare web domain"
-            return False
+            # 14 Nov 2026 (Vrini gaps, Hiten "fix all the gaps"): Hotel Green Pathankot was
+            # MX-blocked 3 times (11:52-12:03 IST) and then sent at 12:10 after the port-25
+            # probe below went live at 12:09. 14 Nov 12:57 IST Hiten: "Allow those domains" ->
+            # backend/.env sets EMAIL_ALLOW_SELF_MX_SMTP=1 (code default stays OFF / fail closed).
+            if os.getenv("EMAIL_ALLOW_SELF_MX_SMTP", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+                _DOMAIN_CHECK_STATE["reason"] = (
+                    "MX points only at the bare web domain (4 Nov rule; self-MX probe "
+                    "off until Hiten approves EMAIL_ALLOW_SELF_MX_SMTP=1)")
+                return False
+            # MX equal to the domain is a legitimate self-hosted mail setup.
+            # Only reject when nothing actually answers SMTP on port 25.
+            # 14 Nov 2026: only ask the server when the host can reach port 25 at
+            # all. When egress is blocked the probe is skipped and the domain is
+            # accepted: an unanswerable probe is not evidence of a dead mailbox.
+            ok = _SELFMX_CACHE.get(domain)
+            egress_ok = _port25_egress_available(timeout=max(3.0, timeout))
+            if ok is None and egress_ok:
+                ok = _smtp_answers(domain, timeout=max(timeout, 6.0))
+                if ok:
+                    _SELFMX_CACHE[domain] = True
+            allowed, why = _selfmx_allowed(domain, egress_ok, bool(ok))
+            if not allowed:
+                _DOMAIN_CHECK_STATE["reason"] = why
+                return False
+            if not egress_ok:
+                _log.warning("self-MX %s accepted without a probe: outbound port "
+                             "25 is blocked on this host", domain)
+            return True
         return True
     except Exception as _exc:
         _log.warning("email domain safety check unavailable (%s)",
@@ -252,6 +347,12 @@ def send_email(email: OutreachEmail) -> OutreachEmail:
             from app.services.business_hours import IST as _IST
             if _dt.now(_IST).weekday() == 6 and os.getenv("EMAIL_ALLOW_SUNDAY", "0").strip().lower() not in {"1", "true", "yes", "on"}:
                 return _gate_failure(email, "Sunday: email sends are off (EMAIL_ALLOW_SUNDAY=0)")
+            # 14 Nov 2026 (Vrini gaps): prospect EMAIL stops at 19:00 IST (Hiten 26 Oct: 09:30-19:00
+            # Mon-Sat). business_hours.is_open() above closes at 19:30 (shared window), and the
+            # AUTO_APPROVED send-time re-check never looked at the clock, so 19:00-19:30 was open.
+            _n = _dt.now(_IST)
+            if not ((_n.hour, _n.minute) >= (9, 30) and (_n.hour, _n.minute) < (19, 0)):
+                return _gate_failure(email, "outside email hours (09:30-19:00 IST Mon-Sat)")
             from app.services import human_pace as _hpd
             _cap_ok, _cap_why = _hpd.daily_cap_ok()
             if not _cap_ok:
@@ -958,6 +1059,26 @@ def _resolve_email_category(lead: B2BLead) -> str:
     return "corporate"
 
 
+def _caterer_prior_sends(lead):
+    """EMAIL_SENT events for this lead, or None if it cannot be counted (treated as 'already emailed')."""
+    try:
+        from app.database.database import SessionLocal
+        from app.models.models import WorkflowEvent
+        _db = SessionLocal()
+        try:
+            return _db.query(WorkflowEvent).filter(WorkflowEvent.lead_id == lead.id,
+                                                   WorkflowEvent.event_type == "EMAIL_SENT").count()
+        finally:
+            _db.close()
+    except Exception:
+        return None
+
+
+class NoPitchError(ValueError):
+    """14 Nov 2026 (Hiten "Restore the 4 Nov caterer pitch"): raised instead of falling back
+    to the generic intro for a caterer that has already been emailed. No draft is made."""
+
+
 def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
     """
     Every EmailDraft in the system is created through this one function, so it
@@ -1008,6 +1129,17 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
             "category engine unavailable for lead %s (%s) — using legacy body: %s: %s",
             getattr(lead, "id", "?"), getattr(lead, "division", "?"),
             type(_e).__name__, _e)
+        # 14 Nov 2026: caterers NEVER get the generic legacy body. Not yet emailed ->
+        # the approved caterer intro; already emailed -> no draft (follow-ups keep their
+        # normal timing through sequence_engine/send_queue).
+        from app.services.outreach_engine import is_caterer as _is_cat, caterer_intro as _cat_intro
+        if _is_cat(lead):
+            _prior = _caterer_prior_sends(lead)
+            if _prior == 0:
+                from app.services.lead_quality import display_name as _dn
+                return _cat_intro(_dn(getattr(lead, "company", "") or ""), getattr(lead, "contact_name", "") or "")
+            raise NoPitchError(f"lead {getattr(lead, 'id', '?')}: caterer already emailed "
+                               f"({_prior if _prior is not None else 'unknown'}); no generic fallback") from _e
 
     """
     Category-aware B2B outreach email. Picks the finest matching category

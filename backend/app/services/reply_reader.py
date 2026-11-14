@@ -170,7 +170,7 @@ def draft_reply(lead, reply_text: str, classification: dict,
     Compose the answer to THIS reply. Prepared, never sent — it waits for
     founder approval like every other outbound.
     """
-    from app.services.outreach_engine import pitch_for, SKUS, UnmappedCategory
+    from app.services.outreach_engine import pitch_for, SKUS, PITCHES, UnmappedCategory
 
     mem = memory or {}
     intent = classification.get("intent", "UNCLEAR")
@@ -180,7 +180,11 @@ def draft_reply(lead, reply_text: str, classification: dict,
     try:
         p = pitch_for(getattr(lead, "division", "") or "")
     except UnmappedCategory:
-        p = None
+        # 14 Nov 2026: an unmapped division left p=None, so a pricing reply
+        # rendered "Pricing below." followed by nothing. A cold lead who has
+        # just asked for rates is the worst possible place for an empty answer.
+        # Fall back to the trade pitch rather than inventing or omitting numbers.
+        p = PITCHES.get("distributor") or PITCHES.get("wholesaler")
 
     lines = [greet, "", _OPENERS.get(intent, "Thank you for coming back to me."), ""]
 
@@ -195,8 +199,16 @@ def draft_reply(lead, reply_text: str, classification: dict,
         lines.append("Our published MRPs, the same across every channel:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
-        lines += ["", "Your buying price depends on volume — tell me roughly what "
-                      "you would need each month and I will work it out."]
+        lines += ["", "On trade that is 25% off the MRP above, plus a further 5% "
+                      "cash discount on advance payment — up to 30% margin for you. "
+                      "The coffee lands near Rs 4.20 a cup to serve.",
+                  "", "Tell me the volumes you would take monthly and I will put "
+                      "the exact buying price on paper."]
+        import os as _os
+        _cat = (_os.getenv("PURITY_BEANS_CATALOGUE_URL")
+                or _os.getenv("CATALOGUE_URL") or "").strip()
+        if _cat:
+            lines += ["", f"Catalogue, with pack sizes and jar details: {_cat}"]
     elif intent == "CATALOGUE" and p:
         lines.append("The blends most relevant to you:")
         for k in p.skus:

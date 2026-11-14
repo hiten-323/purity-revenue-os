@@ -18,7 +18,7 @@ def _db(tmp_path, n_today):
 
 def test_cap_cannot_be_disabled_or_raised(monkeypatch):
     from app.services import human_pace as h
-    for raw, want in [("0", 15), ("-1", 15), ("40", 15), ("16", 15), ("15", 15), ("10", 10)]:
+    for raw, want in [("0", 30), ("-1", 30), ("40", 30), ("31", 30), ("30", 30), ("15", 15), ("10", 10)]:
         monkeypatch.setenv("EMAIL_DAILY_CAP", raw)
         assert h.effective_daily_cap() == want, raw
 
@@ -41,10 +41,13 @@ def test_under_cap_ok(monkeypatch, tmp_path):
     assert h.daily_cap_ok()[0]
 
 
-def test_wording_gate_blocks_gst_and_100pct():
+def test_wording_gate_blocks_false_gst_and_100pct():
     from app.services.wording_gate import check
-    assert not check("", "We are FSSAI licensed, GST compliant.")[0]
-    assert not check("", "Full GSTIN invoice")[0]
+    # 14 Nov 2026: the gate now bans FALSE GST claims only (GST registration and
+    # invoices are real, 13 Nov), so pin a false claim and a true invoice claim.
+    assert not check("", "We are GST free, no GST at all.")[0]
+    assert check("", "We can issue a GST invoice.")[0]
+    assert check("", "Full GSTIN invoice")[0]   # a GSTIN invoice is a true claim
     assert not check("", "100% coffee")[0]
     assert check("", "Pure coffee, FSSAI licensed and MSME registered. +91 90849 58495")[0]
 

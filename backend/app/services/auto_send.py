@@ -44,7 +44,9 @@ AUTO_STATUS = "AUTO_APPROVED"
 CANDIDATE_STATUSES = ("DRAFT", "PENDING", "EDITED")
 LIVE_APPROVED = ("FOUNDER_APPROVED", "APPROVED", "QUEUED", "SENDING", AUTO_STATUS)
 ALWAYS_HELD = {1245}          # do_not_call, blocked (Hiten)
-START, END = dtime(9, 30), dtime(19, 0)
+# 14 Nov 2026: the mandated control is 09:30-18:30 IST Mon-Sat; the window
+# used to run to 19:00, which is more permissive than the control.
+START, END = dtime(9, 30), dtime(18, 30)
 
 
 def _on(name, default="0") -> bool:
