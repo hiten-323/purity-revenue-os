@@ -1544,7 +1544,7 @@ def get_command_panel(db: Session = Depends(get_db)):
             "priority": "HIGH",
             "type": "SAMPLE",
             "title": f"Send sample — {l.company}",
-            "detail": f"Meeting done · Ready to offer Variety Box starter pack (about Rs 860)",
+            "detail": f"Meeting done · Ready to offer Variety Box starter pack (Rs 877)",
             "value_inr": int(l.estimated_value or 0),
             "company": l.company,
             "phone": l.phone or "",
@@ -2038,7 +2038,7 @@ def get_b2b_actions(db: Session = Depends(get_db)):
             "CALL_LEAD": f"Qualify / Call {lead.company}",
             "FOLLOWUP_SAMPLE": f"Follow Up on Sample with {lead.company}",
             "SEND_PROPOSAL": f"Send/Negotiate Proposal for {lead.company}",
-            "DISPATCH_SAMPLE": f"Offer Variety Box starter pack (about Rs 860) to {lead.company}",
+            "DISPATCH_SAMPLE": f"Offer Variety Box starter pack (Rs 877) to {lead.company}",
             "REORDER_ALERT": f"Reorder Call for {lead.company}",
             # What a founder call committed to (phone_intelligence._COMMITMENT).
             # These were all rendered as "Action for <company>", so a buyer's
@@ -2186,7 +2186,7 @@ def get_founder_action_center(db: Session = Depends(get_db)):
             time_req = 0.25
         elif status_upper == "MEETING_COMPLETED":
             action_type = "SAMPLE"
-            action_title = f"Offer Variety Box starter pack (about Rs 860) to {l.company}"
+            action_title = f"Offer Variety Box starter pack (Rs 877) to {l.company}"
             time_req = 0.083
         elif status_upper in ("SAMPLE_SENT", "DELIVERED", "FEEDBACK_PENDING"):
             action_type = "CALL"
@@ -6942,7 +6942,7 @@ _SEQUENCE_TERMINAL = {
 _CONVERSION_LADDER = {
     "REPLIED":           ("founder_call", 0, "They responded — qualify: need, volume, decision maker"),
     "MEETING_BOOKED":    ("founder_call", 0, "Run the booked meeting"),
-    "MEETING_COMPLETED": ("sample",       1, "Offer the Variety Box starter pack (about Rs 860) while interest is fresh"),
+    "MEETING_COMPLETED": ("sample",       1, "Offer the Variety Box starter pack (Rs 877) while interest is fresh"),
     "SAMPLE_SENT":       ("whatsapp",     4, "Sample feedback — has the team tasted it?"),
     "FEEDBACK_RECEIVED": ("proposal",     1, "Send pricing / proposal"),
     "PROPOSAL_SENT":     ("whatsapp",     3, "Proposal follow-up"),
@@ -7311,7 +7311,7 @@ def one_click_execute(req: OneClickExecuteRequest, db: Session = Depends(get_db)
             # returns — marking SAMPLE_SENT/PROPOSAL_SENT now would record work
             # nobody did, the same defect the WhatsApp and AI-call paths had.
             # The real action is recorded by /b2b/leads/{id}/confirm-action.
-            what = ("Offer the Variety Box starter pack (about Rs 860) to the address on file"
+            what = ("Offer the Variety Box starter pack (Rs 877) to the address on file"
                     if channel == "sample" else
                     "Send the proposal with pricing for the discussed volume")
             detail = {"action": channel, "instruction": what,

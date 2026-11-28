@@ -6,12 +6,12 @@ Capabilities:
 1. Inbound Webhook: Ingests leads from website (p3online.in), Instagram/Meta Ads, WhatsApp,
    and Shopify inquiries with sub-60-second response latency.
 2. Real-time Product Fit: Automatically maps prospect needs to Purica, Purista, Bold,
-   Ultra Blend, or Gourmet Duo Mini COD sample pack.
+   Ultra Blend, or the Gourmet Duo Mini 50g trial jars (COD).
 3. Multi-Touch Cadence Scheduler:
    - Touch 0 (Immediate <60s): Personalized welcome + product recommendation + 1-click COD link.
    - Touch 1 (+15m): Packaging format check (50g jars vs single-serve sachets).
    - Touch 2 (+2h): Taste guarantee & factory-direct quality pledge.
-   - Touch 3 (+24h): Wholesale pricing slabs & GST input credit.
+   - Touch 3 (+24h): Wholesale price sheet offer; GST invoice as a plain fact (no tax-credit or margin claim, Hiten 15 Nov 11:47 PM IST).
 4. Persistent Memory: Extracts preferences and logs long-term memories via PersistentMemoryEngine.
 5. Paperclip Governance: Enforces budget limits and founder approvals for bulk terms.
 """
@@ -270,7 +270,8 @@ class InboundSpeedToLeadEngine:
                 f"Estimated volume: {volume}. Format: {payload.preferred_format or 'not stated'}. "
                 f"Source: {payload.source}. Consent: {lead.consent_status}. "
                 "No outbound message or call has been sent. Verify the contact and channel permissions, "
-                "then use the approved B2B pricebook/MOQ and sample terms to prepare a quotation."
+                "then use the approved B2B pricebook to prepare a quotation. Offer the Variety Box starter pack "
+                "(Rs 877 (MRP Rs 1,012)); never call it a sample or an evaluation pack, no credit-back."
             )
             db.add(LeadInteraction(
                 lead_id=lead.id,
@@ -344,8 +345,8 @@ class InboundSpeedToLeadEngine:
             f"Based on your requirements, we recommend our {primary_product} "
             f"({format_desc}, MRP ₹{unit_mrp:,.0f}). "
             f"It offers direct factory sourcing with zero middlemen margins.\n\n"
-            f"Would you like us to dispatch our Gourmet Duo Tasting Kit (Purica Arabica + Purista Robusta) "
-            f"directly to your doorstep via Cash on Delivery (COD)?\n\n"
+            f"Would you like to start with our 50g trial jars (Purica Arabica or Purista), "
+            f"delivered to your doorstep via Cash on Delivery (COD)?\n\n"
             f"Order in 1 click here: {checkout_link}\n"
             f"Or reply 'YES' to confirm dispatch address!"
         )
@@ -360,15 +361,17 @@ class InboundSpeedToLeadEngine:
         # Touch 2: +2 hours
         msg_touch2 = (
             f"Hi {first_name}, we know trying a new coffee brand can be uncertain. "
-            f"Every Purity Beans batch comes with our factory-fresh roast guarantee and 100% pure coffee pledge. "
-            f"Would you like us to send a 2-jar sample box via COD today so you can taste the difference before ordering bulk?"
+            f"Every Purity Beans batch comes with our factory-fresh roast guarantee. "
+            f"Would you like to start with our 50g trial jars via COD, so you can taste the difference before ordering more?"
         )
 
         # Touch 3: +24 hours
         msg_touch3 = (
             f"Hello {first_name}, following up from Purity Beans. "
-            f"For commercial & wholesale orders, we provide full GST input tax credit invoices "
-            f"plus direct wholesale slabs (up to 28.75% margin for partner accounts). "
+            # 15 Nov 2026 11:47 PM IST, Hiten: "Put 'GST invoice' back as a plain fact, no
+            # tax-credit or margin claims."
+            f"For commercial and wholesale orders we issue a GST invoice, and our wholesale "
+            f"price slabs are on the commercial price sheet. "
             f"Let us know if you'd like our formal commercial price sheet!"
         )
 

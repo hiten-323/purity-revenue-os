@@ -211,7 +211,7 @@ class ScenarioPlaybookEngine:
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
                     "We would be delighted for you to experience Purity Beans. You can start with our "
-                    "Variety Box starter pack (about Rs 860) or Gourmet Duo Mini (Purista 50g + Purica 50g, Rs 588) with free shipping above Rs 399 "
+                    "Variety Box starter pack (Rs 877) or Gourmet Duo Mini (Purista 50g + Purica 50g, Rs 588) with free shipping above Rs 399 "
                     "and Cash on Delivery: https://www.p3online.in/products/gourmet-duo-mini\n\n"
                     "Reply with your preferred quantity and shipping address and we will share commercial terms."
                 ),

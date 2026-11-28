@@ -43,7 +43,7 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
             "opening": "Namaste {name} ji, kya main 2 minute baat kar sakta hun? Main Hiten Jain bol raha hun Purity Beans coffee se.",
             "hook": "Hum {city} ke cafes aur retail partners ko pure instant coffee (Purica, Purista, Bold, Prima) provide kar rahe hain — direct factory rates par.",
             "value_prop": "Retail jars aur jar packs par direct 25% trade + 5% cash discount milta hai, no MOQ.",
-            "cta": "Kya main WhatsApp par hamara Variety Box starter pack (about Rs 860) aur catalogue details share kar sakta hun?",
+            "cta": "Kya main WhatsApp par hamara Variety Box starter pack (Rs 877) aur catalogue details share kar sakta hun?",
         },
         "whatsapp": (
             "Namaste {name} ji 🙏\n\n"
@@ -51,7 +51,7 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
             "{city} mein aapke business ke liye Purity Beans Instant Coffee (Purica, Purista, Bold, Prima — pure coffee, no chicory) ka rate list share kar raha hun.\n\n"
             "• Direct Factory Rates: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ)\n"
             "• Pure coffee starts at approx Rs 3 a cup\n"
-            "• Variety Box starter pack (about Rs 860, 15% off Rs 1,012) available\n\n"
+            "• Variety Box starter pack (Rs 877 (MRP Rs 1,012)) available\n\n"
             "Kya main catalogue aur trade details bhej sakta hun?\n"
             "📞 +91 90849 58495"
         ),
@@ -65,7 +65,7 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         "whatsapp": (
             "Namaste {name} ji, Purity Beans coffee se Hiten bol raha hun. "
             "Aapko call kiya tha par shayad aap busy the. "
-            "Aapki convenience par hum hamara B2B coffee catalogue aur Variety Box starter pack (about Rs 860) offer WhatsApp kar sakte hain. "
+            "Aapki convenience par hum hamara B2B coffee catalogue aur Variety Box starter pack (Rs 877) offer WhatsApp kar sakte hain. "
             "Jab bhi free hon, ek message kar dijiyega. Dhanyawad!"
         ),
         "email_subject": "Quick touchpoint regarding coffee supply for {company} — Purity Beans",
@@ -76,7 +76,7 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
             "Namaste {name} ji! 🙏\n\n"
             "Jaise humne baat ki thi, yahan Purity Beans ka B2B Rate Sheet aur Product Specs hain:\n\n"
             "• Direct Factory Terms: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ)\n"
-            "• Starter Pack: Variety Box (4x50g Ultra Blend, Bold, Purista, Purica) — about Rs 860 (15% off Rs 1,012)\n"
+            "• Starter Pack: Variety Box (4x50g Ultra Blend, Bold, Purista, Purica) — Rs 877 (MRP Rs 1,012)\n"
             "• Free shipping above Rs 399 | FSSAI 22124652000376 | GST Compliant\n\n"
             "Apni preferred quantity aur dispatch address confirm kar dijiye."
         ),
@@ -86,7 +86,7 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         "description": "Scheduled callback at a specific time requested by the decision maker.",
         "ai_call": {
             "opening": "Namaste {name} ji, Purity Beans se Hiten bol raha hun. Aapne coffee catalogue aur rates ke baare mein baat karne ke liye is waqt ka time diya tha.",
-            "hook": "Maine hamari commercial rate list aur Variety Box starter pack (about Rs 860) details ready rakhi hain.",
+            "hook": "Maine hamari commercial rate list aur Variety Box starter pack (Rs 877) details ready rakhi hain.",
             "cta": "Kya aap chahenge ki main delivery address verify karke order dispatch schedule kar dun?",
         },
         "whatsapp": (
@@ -98,13 +98,13 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         "description": "Buyer says: 'Too expensive' or 'Local brands are cheaper'.",
         "ai_call": {
             "rebuttal": "Main samajh sakta hun {name} ji. Purity Beans ki Purica, Purista, Bold aur Prima pure coffee (no chicory) hain — pure coffee starts at approx Rs 3 a cup, aur retail jars par 25% trade + 5% cash discount milta hai.",
-            "cta": "Aap hamara Variety Box starter pack (about Rs 860) try kar sakte hain, no MOQ.",
+            "cta": "Aap hamara Variety Box starter pack (Rs 877) try kar sakte hain, no MOQ.",
         },
         "whatsapp": (
             "Namaste {name} ji, pricing ke baare mein quick clarity:\n\n"
             "Purity Beans ki Purica, Purista, Bold aur Prima pure coffee (zero chicory) hain — pure coffee starts at approx Rs 3 a cup.\n"
             "Direct factory rates: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ).\n\n"
-            "Start ke liye Variety Box starter pack (about Rs 860) available hai."
+            "Start ke liye Variety Box starter pack (Rs 877) available hai."
         ),
     },
     "SUPPLIER_OBJECTION": {

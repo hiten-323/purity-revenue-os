@@ -182,7 +182,7 @@ MACRO_OUTREACH_CATEGORIES = {
     "hospitality_institutional": {
         "code": "hospitality_institutional",
         "name": "HoReCa & Anywhere Else Coffee is Used (Hotels, Cafes, Restaurants, Institutions)",
-        "pitch_focus": "Cost per cup economics (pure coffee starts at approx Rs 3 a cup), Variety Box starter pack (about Rs 860), reliable supply",
+        "pitch_focus": "Cost per cup economics (pure coffee starts at approx Rs 3 a cup), Variety Box starter pack (Rs 877), reliable supply",
         "target_skus": ["bold", "purista"],
     },
 }

@@ -1,3 +1,4 @@
+> **28 Nov 1:37 PM IST — Vrini (Hiten: "877 it is"): Variety Box starter pack copy is Rs 877, matching Shopify. Shopify was not changed.**
 > **STOP: do not edit production live; Hiten reviewing changes (27–28 Nov).** The fake harvester remains disabled. Wording/config fixes below were applied by Vrini.
 > **28 Nov ~1:40 PM IST — Vrini (approved by Hiten 1:10/1:25 PM): wording and config fixes in Section 3 are done. Do not redo them.** Remaining "30%" / sample offer copy cleaned; Gourmet Duo Mini is Rs 588; `utm_campaign` is the send month from 1 Dec 2026; Saturday category day and ring/new/small ordering are in place (see `FIXES_20261127_VRINI.md`). Antigravity's mid-afternoon edits were backed up under `/opt/purity-revenue-os/backups/code_20261128_wording/pre/` and corrected (`utm.py` had a syntax error).
 
@@ -82,7 +83,7 @@
    - Fix `Gourmet Duo Mini (₹570)` -> `₹588` in `backend/app/services/customer_segmentation.py` (lines 57, 107), and align `contact_coordinator.py` (lines 245, 250), `quotation_sample_engine.py` (line 94), `product_fit_engine.py` (lines 110, 254, 260), `learning_engine.py` (line 126).
 3. **Product facts, banned claims, numbers & catalogue links**:
    - Remove banned claims (`100%`, blanket `0% chicory`, `100% GST input tax credit`, breakage guarantee, 24-hour dispatch, micro-batch roast, coffee pods) across `product_fit_engine.py`, `category_classifier.py`, `conversion_booster.py`, `outreach_templates.py`, `customer_segmentation.py`, and verify `wording_gate.py`.
-   - Enforce product facts (Ultra Blend 80:20 Rs 209/309, Bold agglomerated pure Robusta Rs 239/369, Prima agglomerated pure Arabica Rs 269/449 restocked on order, Purista freeze-dried pure Robusta Rs 319/509, Purica freeze-dried pure Arabica Rs 329/559; Gourmet Duo Mini Rs 588, Gourmet Duo Rs 1,018, Variety Box Rs 1,012 / about Rs 860 starter pack; `"pure coffee starts at approx Rs 3 a cup"`, FSSAI `22124652000376`, `Call +91 90849 58495, WhatsApp +91 98555 93323`, backup-brand framing).
+   - Enforce product facts (Ultra Blend 80:20 Rs 209/309, Bold agglomerated pure Robusta Rs 239/369, Prima agglomerated pure Arabica Rs 269/449 restocked on order, Purista freeze-dried pure Robusta Rs 319/509, Purica freeze-dried pure Arabica Rs 329/559; Gourmet Duo Mini Rs 588, Gourmet Duo Rs 1,018, Variety Box starter pack Rs 877 (MRP Rs 1,012); `"pure coffee starts at approx Rs 3 a cup"`, FSSAI `22124652000376`, `Call +91 90849 58495, WhatsApp +91 98555 93323`, backup-brand framing).
    - Replace `Purity_Beans_Catalogue_2026-10.pdf` / old 17 Nov partner catalogue CDN links once Hiten confirms the exact CDN URLs for the direct-buyer catalogue and `Purity_Beans_Catalogue_Nov2026_v2.pdf`, and add `utm_campaign` (`202612` from 1 Dec 2026).
 4. **Targeting priority & `category_call_days.json` audit**:
    - Note: `backend/config/category_call_days.json` currently has `Mon–Fri` only (`Sat` not in `days`), differing from the 11:12 IST log above, while `cold_retry_policy.py` allows `d <= 5`.
@@ -94,7 +95,7 @@
 1. Explicit approval for the plan above before any code/copy edit.
 2. Lead #947 (Janta Confectionery) and Lead #2557 (Cafe Desire) — both held as `DRAFT`; confirm next step.
 3. Missing `/workspace/crm/send_gate.py` on this VPS (confirm path/location for pre-send `check`/`log`/`release`).
-4. Shopify Variety Box price (`Rs 877` vs copy `about Rs 860`).
+4. Shopify Variety Box price: Hiten decided Rs 877 (28 Nov 1:37 PM IST); live copy now matches. Shopify left unchanged.
 5. Flags: keep `B2B_COLD_OUTREACH_ENABLED=1` and `AI_CALL_COLD_ENABLED=1` or pause?
 6. Whether to keep the shared-directory unblocks (21/24 leads) and their `High` intent tiers.
 7. Affiliate page wording (`"100% pure (0% chicory)"` and payout dates).

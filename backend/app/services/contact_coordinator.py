@@ -241,7 +241,7 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
 def get_commercial_checkout_link(sku: str = "variety-box") -> dict:
     """
     Returns verified customer-facing checkout details for immediate conversion.
-    Variety Box starter pack: about Rs 860 (15% off Rs 1,012) (4 blends)
+    Variety Box starter pack: Rs 877 (MRP Rs 1,012) (4 blends)
     Gourmet Duo Mini: Rs 588 (Purista + Purica 50g)
     """
     if sku == "gourmet-duo-mini":
@@ -253,7 +253,7 @@ def get_commercial_checkout_link(sku: str = "variety-box") -> dict:
         }
     return {
         "title": "PURITY BEANS Variety Box (4x50g)",
-        "price_inr": 860.0,
+        "price_inr": 877.0,
         "url": "https://www.p3online.in/products/variety-box",
         "compliance_note": "commercial 4-blend box (Ultra Blend, Bold, Purista, Purica)"
     }

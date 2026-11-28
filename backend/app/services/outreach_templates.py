@@ -162,7 +162,7 @@ TEMPLATES: dict[str, dict] = {
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nPurity Beans glass jars (Purica, Purista, Bold, Prima — pure coffee, no chicory) — 25% trade + 5% cash discount on retail jars and jar packs.\n\n"
             "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
-            "Variety Box starter pack (about Rs 860) aur trade terms discuss karein?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
+            "Variety Box starter pack (Rs 877) aur trade terms discuss karein?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se Category Management / Purchase team se baat ho sakti hai?"'},
@@ -182,7 +182,7 @@ TEMPLATES: dict[str, dict] = {
             {"label": "Opening",  "text": '"Namaste, kya meri baat {name} ji F&B Manager ya Purchase Head se ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
             {"label": "Hook",     "text": '"Hamara 100g jar 50 cups banata hai — ₹4.20 cost per cup. Counter par ₹20-50 mein serve karke 78% gross margin milta hai."'},
-            {"label": "CTA",      "text": '"Kya aap Variety Box starter pack (about Rs 860) se shuru karna chahenge?"'},
+            {"label": "CTA",      "text": '"Kya aap Variety Box starter pack (Rs 877) se shuru karna chahenge?"'},
         ],
     },
 }
@@ -244,7 +244,7 @@ CHANNEL_LABELS = {
 }
 
 _SEGMENT_VALUEPROP = {
-    "distributor":   "25% trade + 5% cash discount on retail jars and jar packs (Purica, Purista, Bold, Prima are pure coffee), Variety Box starter pack (about Rs 860)",
+    "distributor":   "25% trade + 5% cash discount on retail jars and jar packs (Purica, Purista, Bold, Prima are pure coffee), Variety Box starter pack (Rs 877)",
     "retail":        "shelf-ready instant coffee jars at 25% trade + 5% cash discount on retail jars and jar packs",
     "wholesale":     "direct factory rates (25% trade + 5% cash discount on retail jars and jar packs; bulk 1kg+ price on request)",
     "horeca":        "pure coffee starts at approx Rs 3 a cup, with 25% trade + 5% cash discount on retail jars and jar packs",
@@ -275,7 +275,7 @@ def facebook_message(segment: str, name: str = "", city: str = "") -> str:
     return (
         f"{greeting} greetings from Purity Beans — pure instant coffee (Purica, Purista, Bold, Prima — no chicory), "
         f"FSSAI licensed. We offer {_valueprop(segment)}. Could I send you our catalogue and "
-        f"our Variety Box starter pack (about Rs 860)? — Hiten, +91 90849 58495"
+        f"our Variety Box starter pack (Rs 877)? — Hiten, +91 90849 58495"
     )
 
 

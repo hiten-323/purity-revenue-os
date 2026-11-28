@@ -163,10 +163,10 @@ class CRMTrackerService:
             action_reason = "Prospect replied to email outreach. Schedule introductory call."
         elif lead.status == "MEETING_BOOKED":
             next_action = "Conduct B2B Meeting"
-            action_reason = "Zoom introductory call scheduled. Prepare Variety Box starter pack (about Rs 860) pitch."
+            action_reason = "Zoom introductory call scheduled. Prepare Variety Box starter pack (Rs 877) pitch."
         elif lead.status == "MEETING_COMPLETED":
             next_action = "Offer Variety Box Starter Pack"
-            action_reason = "Meeting complete. Offer Variety Box starter pack (about Rs 860) and commercial terms."
+            action_reason = "Meeting complete. Offer Variety Box starter pack (Rs 877) and commercial terms."
         elif lead.status == "SAMPLE_SENT":
             next_action = "Track Starter Pack Delivery"
             action_reason = "Variety Box starter pack dispatched. Monitor Zoho shipping/consignment details."
@@ -175,7 +175,7 @@ class CRMTrackerService:
             action_reason = "Variety Box starter pack delivered. Contact recipient to follow up."
         elif lead.status == "FEEDBACK_PENDING":
             next_action = "Collect Product Feedback"
-            action_reason = "Variety Box starter pack (about Rs 860) delivered. Record taste, aroma, and packaging feedback."
+            action_reason = "Variety Box starter pack (Rs 877) delivered. Record taste, aroma, and packaging feedback."
         elif lead.status == "FEEDBACK_RECEIVED":
             next_action = "Generate Wholesale Proposal"
             action_reason = f"Feedback scores ready (Taste: {lead.sample_taste or 8}/10). Draft custom commercial contract."

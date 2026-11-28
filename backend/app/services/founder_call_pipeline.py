@@ -550,7 +550,7 @@ CALL_CONSTRAINTS = (
     "manufacturing capacity, past government supply, or name any client.",
     "If you do not know something, say the team will confirm it. Do not guess.",
     "When asked where Purity Beans is based, located, or calling from, always say India and highlight PAN-India supply. Never say Abohar or name a specific town.",
-    "Starter pack: Offer the Variety Box starter pack (4x50g Ultra Blend, Bold, Purista, Purica) at 15% off its Rs 1,012 MRP (about Rs 860), or direct buyer terms (25% trade discount + 5% cash discount on retail jars and jar packs). Never call it a sample, and offer no samples or free tastings.",
+    "Starter pack: Offer the Variety Box starter pack (4x50g Ultra Blend, Bold, Purista, Purica) at Rs 877 (MRP Rs 1,012), or direct buyer terms (25% trade discount + 5% cash discount on retail jars and jar packs). Never call it a sample, and offer no samples or free tastings.",
 )
 
 # Topics a person should own. When the conversation reaches one, the agent

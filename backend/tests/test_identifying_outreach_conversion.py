@@ -98,7 +98,7 @@ def test_outreach_draft_contains_starter_carton_and_whatsapp_bridge():
     
     # Direct purchase starter carton link present
     assert "https://www.p3online.in/products/variety-box" in draft["body"]
-    assert "Variety Box (Rs 877)" in draft["body"]
+    assert "Variety Box starter pack (Rs 877" in draft["body"]
     assert "Gourmet Duo Mini (Rs 570)" in draft["body"]
     
     # WhatsApp consent bridge present

@@ -83,7 +83,7 @@ def _body(company: str) -> str:
             "Purity Beans is India's Cleanest Instant Coffee, packed in glass jars.\n\n"
             f"{FACTORY_RATES_LINE}\n\n"
             f"{_catalogue_line()}\n\n"
-            "Our 4-blend Variety Box starter pack (about Rs 860, 15% off Rs 1,012) or Gourmet Duo Mini (Rs 588) can be ordered directly here: "
+            "Our 4-blend Variety Box starter pack (Rs 877 (MRP Rs 1,012)) or Gourmet Duo Mini (Rs 588) can be ordered directly here: "
             "https://www.p3online.in/products/variety-box\n\n"
             "Reply with your preferred quantity and we will share rate details, "
             "or tell us a good time to call.\n\nRegards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323")

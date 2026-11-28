@@ -60,3 +60,12 @@ utm.py (new, **syntax error** in `_URL_RX` — unfinished quote escape), brief.p
 - Archive copy still has Rs 570: `backend/scripts/diwali_drafts.md`.
 - Internal comments / rewrite regexes / "never say 30%" model instructions remain on purpose.
 - `cold_retry_policy.py` was touched by Antigravity at 13:20; not fully re-reviewed and not included in this commit unless already required. Saturday is already expressed in `category_call_days.json`.
+
+
+---
+
+# Variety Box price — 28 Nov 2026, 1:37 PM IST (Vrini, Hiten: "877 it is")
+
+Hiten decided the Variety Box starter pack is **Rs 877**, matching the live Shopify price. Shopify was left unchanged. Every live "about Rs 860" / "₹860" starter-pack mention in server copy, templates, voice prompts, and the two pinning tests is now Rs 877 / ₹877. Where the old copy also said "15% off Rs 1,012" (which is Rs 860, not 877), that percentage was dropped so the line does not claim a false 15% off; it now reads Rs 877 (MRP Rs 1,012).
+
+Backup: `/opt/purity-revenue-os/backups/code_20261128_vb877/pre/`

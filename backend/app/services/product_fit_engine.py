@@ -121,7 +121,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": False,
         "in_stock": True,
         "variants": {
-            "combo_4x50g": {"sku": "PB-VARIETY-4x50", "mrp": 1012, "price": 860, "weight_g": 200, "container": "Box of 4 Jars"}
+            "combo_4x50g": {"sku": "PB-VARIETY-4x50", "mrp": 1012, "price": 877, "weight_g": 200, "container": "Box of 4 Jars"}
         },
         "url": "https://www.p3online.in/products/variety-box"
     },
@@ -252,7 +252,7 @@ class ProductFitEngine:
 
         # Starter pack recommendation logic:
         # If chicory is explicitly disallowed, recommend Gourmet Duo Mini (₹588).
-        # Otherwise, recommend Variety Box starter pack (about ₹860) for 4-flavour tasting.
+        # Otherwise, recommend Variety Box starter pack (₹877) for 4-flavour tasting.
         if chicory_allowed is False:
             starter_key = "GOURMET_DUO_MINI"
             starter_sku = "PB-GOURMET-DUO-50"
@@ -264,7 +264,7 @@ class ProductFitEngine:
             starter_key = "VARIETY_BOX"
             starter_sku = "PB-VARIETY-4x50"
             starter_name = "Variety Box (4 x 50g: Purica, Purista, Bold, Ultra Blend)"
-            starter_price = 860.0
+            starter_price = 877.0
             starter_url = "https://www.p3online.in/products/variety-box"
             disclosure = "Ultra Blend is 80:20 Arabica-chicory. Purica, Purista, Bold, and Prima are pure coffee."
 

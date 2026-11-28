@@ -99,7 +99,7 @@ class QuotationSampleEngine:
         return {
             "sku": "PB-VARIETY-4x50",
             "name": "Variety Box (4 x 50g Jars: Purica, Purista, Bold, Ultra Blend)",
-            "price": 860.0, "mrp": 1012.0, "shipping": "Free",
+            "price": 877.0, "mrp": 1012.0, "shipping": "Free",
             "payment_modes": ["Cash on Delivery (COD)", "UPI / Cards / Net Banking"],
             "url": "https://www.p3online.in/products/variety-box",
             "blend_disclosure": "Ultra Blend component contains roasted chicory. Purica, Purista, and Bold are pure coffee."

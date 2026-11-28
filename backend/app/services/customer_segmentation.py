@@ -54,7 +54,7 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         value_proposition="Freshly freeze-dried pure coffee granules delivered directly with COD & free shipping.",
         recommended_sku_types=["PB-GOURMET-DUO-50", "PB-VARIETY-4x50", "PB-PCA-100", "PB-PST-100"],
         qualification_priority="HIGH",
-        starter_offer="Gourmet Duo Mini (₹588) or Variety Box starter pack (about ₹860)"
+        starter_offer="Gourmet Duo Mini (₹588) or Variety Box starter pack (₹877)"
     ),
     SEGMENT_HORECA: SegmentProfile(
         code=SEGMENT_HORECA,
@@ -64,7 +64,7 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         value_proposition="Superior freeze-dried aroma and crema for premium beverage service without expensive espresso machine overhead.",
         recommended_sku_types=["PB-PST-100", "PB-PCA-100", "PB-VARIETY-4x50"],
         qualification_priority="HIGH",
-        starter_offer="Variety Box starter pack (about ₹860) or Gourmet Duo Mini"
+        starter_offer="Variety Box starter pack (₹877) or Gourmet Duo Mini"
     ),
     SEGMENT_DISTRIBUTOR: SegmentProfile(
         code=SEGMENT_DISTRIBUTOR,
