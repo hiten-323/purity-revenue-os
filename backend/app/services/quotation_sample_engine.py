@@ -91,7 +91,7 @@ class QuotationSampleEngine:
             return {
                 "sku": "PB-GOURMET-DUO-50",
                 "name": "Gourmet Duo Mini (Purista 50g + Purica 50g)",
-                "price": 570.0, "mrp": 588.0, "shipping": "Free",
+                "price": 588.0, "mrp": 588.0, "shipping": "Free",
                 "payment_modes": ["Cash on Delivery (COD)", "UPI / Cards / Net Banking"],
                 "url": "https://www.p3online.in/products/gourmet-duo-mini",
                 "blend_disclosure": "Pure coffee, Zero Chicory."
@@ -99,7 +99,7 @@ class QuotationSampleEngine:
         return {
             "sku": "PB-VARIETY-4x50",
             "name": "Variety Box (4 x 50g Jars: Purica, Purista, Bold, Ultra Blend)",
-            "price": 877.0, "mrp": 1012.0, "shipping": "Free",
+            "price": 860.0, "mrp": 1012.0, "shipping": "Free",
             "payment_modes": ["Cash on Delivery (COD)", "UPI / Cards / Net Banking"],
             "url": "https://www.p3online.in/products/variety-box",
             "blend_disclosure": "Ultra Blend component contains roasted chicory. Purica, Purista, and Bold are pure coffee."

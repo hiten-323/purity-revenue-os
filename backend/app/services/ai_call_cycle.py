@@ -503,9 +503,11 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
             return 1
         return 2
 
-    # Intent-first: Candidates with verified coffee buying intent rank first, then sorted radius-wise
-    pool = [((_urgency(l), _intent_tier_rank(l), _territory_rank(l), _dist_val(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 0, i), l) for i, l in enumerate(retry_leads)]
-    pool += [((_urgency(l), _intent_tier_rank(l), _territory_rank(l), _dist_val(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 1, i), l) for i, l in enumerate(cold_leads)]
+    from app.services.lead_ordering import ring_category_small_key as _rcs_key
+    _rot_now = rotation_now or now
+    # Ring > category > new/small ordering, then urgency/fit/retry tie-breakers
+    pool = [((_rcs_key(l, now_utc=_rot_now), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 0, i), l) for i, l in enumerate(retry_leads)]
+    pool += [((_rcs_key(l, now_utc=_rot_now), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 1, i), l) for i, l in enumerate(cold_leads)]
     pool.sort(key=lambda kv: kv[0])
     merged = [l for _, l in pool]
     chosen = explicit_cb_leads + merged

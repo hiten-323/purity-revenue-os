@@ -2,7 +2,7 @@
 Daily Conversion Dashboard for Purity Beans B2B Outreach.
 Outputs daily conversions tiered into:
   - Tier 1: Catalogue & Wholesale Rates Requested (Commercial Consent)
-  - Tier 2: 12-Jar Starter Carton Orders Placed (Direct Factory Rates: 25% trade + 5% cash = 30% margin)
+  - Tier 2: 12-Jar Starter Carton Orders Placed (Direct Factory Rates: 25% trade + 5% cash on retail jars and jar packs, no commission)
   - Tier 3: Institutional Supply / Distributor Agreements Signed
 """
 import sqlite3

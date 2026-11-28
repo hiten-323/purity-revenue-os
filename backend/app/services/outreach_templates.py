@@ -15,8 +15,9 @@ from __future__ import annotations
 import os
 
 SIGNATURE = (
-    "\n\nWarm Regards,\nHiten Jain\nFounder | Pure Pantry Provisions\n"
-    "📞 +91 90849 58495 | WhatsApp: +91 98555 93323\n"
+    "\n\nWarm Regards,\nHiten Jain\nFounder, Purity Beans | Pure Pantry Provisions\n"
+    "WhatsApp: +91 98555 93323\n"
+    "Business phone: +91 90849 58495\n"
     "Website: https://p3online.in | connect@purepantryprovisions.com"
 )
 
@@ -40,17 +41,17 @@ def _instagram_post() -> str:
 # ── Registry ─────────────────────────────────────────────────────────────────
 TEMPLATES: dict[str, dict] = {
     "distributor": {
-        "email_subject": "Distribution Partnership — Purity Beans Premium Coffee",
+        "email_subject": "Direct factory pricing on Purity Beans instant coffee",
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nMain Hiten Jain hun — Purity Beans ka Founder.\n"
             f"{c or 'aapke sheher'} mein distribution ke liye email bheja tha.\n\n"
-            "• Margin: 35-42%\n• Direct factory supply\n\nKya 15 min milenge?\n+91 90849 58495"
+            "• Direct factory terms: 25% trade + 5% cash discount on retail jars and jar packs\n• No MOQ, PAN-India supply\n\nKya 15 min milenge?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
         ),
         "ai_script": [
             {"label": "Opening",      "text": '"Namaste, kya main {name} ji se baat kar sakta hun?"'},
             {"label": "Introduction", "text": '"Ji, main Purity Beans coffee ki taraf se call kar raha hun — email aur WhatsApp bheja tha."'},
             {"label": "Hook",         "text": '"Hum {city} mein distributor partner dhundh rahe hain. 5 minutes hain?"'},
-            {"label": "Value Prop",   "text": '"Distributor margin 35-42% aur direct factory terms — koi commitment nahi."'},
+            {"label": "Value Prop",   "text": '"Direct factory terms (25% trade + 5% cash discount on retail jars and jar packs), no MOQ."'},
             {"label": "CTA",          "text": '"Kya is hafte ek choti meeting rakh sakte hain?"'},
         ],
     },
@@ -136,7 +137,7 @@ TEMPLATES: dict[str, dict] = {
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans wholesale supply ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": '"Bulk pack 35-42% margin ke saath — rate list bhejun?"'},
+            {"label": "Hook",    "text": '"25% trade + 5% cash discount on retail jars and jar packs — rate list bhejun?"'},
             {"label": "CTA",     "text": '"Kya is hafte baat kar sakte hain?"'},
         ],
     },
@@ -159,15 +160,14 @@ TEMPLATES: dict[str, dict] = {
     "retail_chains": {
         "email_subject": "Stock Purity Beans Pure Coffee Jars — Retail Chain & Supermarket Partnership",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans pure coffee glass jars (Zero Chicory) — 25-30% retail margin, "
-            "tabletop display stand included.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans glass jars (Purica, Purista, Bold, Prima — pure coffee, no chicory) — 25% trade + 5% cash discount on retail jars and jar packs.\n\n"
             "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
-            "Starter carton (12 jars @ ₹1,999) aur trade terms discuss karein?\n+91 90849 58495"
+            "Variety Box starter pack (about Rs 860) aur trade terms discuss karein?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se Category Management / Purchase team se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans premium coffee glass jars aapke retail stores mein stock karne ke silsile mein call kiya hai."'},
-            {"label": "Hook",    "text": '"Lead-free glass packaging, 25-30% direct retail margins aur pure coffee claim jo commercial chicory brands se alag khada karta hai."'},
+            {"label": "Hook",    "text": '"Food-grade glass packaging, 25% trade + 5% cash discount on retail jars and jar packs, aur pure coffee range (Purica, Purista, Bold, Prima)."'},
             {"label": "CTA",     "text": '"Kya is hafte ek 12-jar starter display pack test ke liye discuss karein?"'},
         ],
     },
@@ -182,7 +182,7 @@ TEMPLATES: dict[str, dict] = {
             {"label": "Opening",  "text": '"Namaste, kya meri baat {name} ji F&B Manager ya Purchase Head se ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
             {"label": "Hook",     "text": '"Hamara 100g jar 50 cups banata hai — ₹4.20 cost per cup. Counter par ₹20-50 mein serve karke 78% gross margin milta hai."'},
-            {"label": "CTA",      "text": '"Kya aapke chefs ya beverage team ke liye free tasting kit schedule karein?"'},
+            {"label": "CTA",      "text": '"Kya aap Variety Box starter pack (about Rs 860) se shuru karna chahenge?"'},
         ],
     },
 }
@@ -244,11 +244,11 @@ CHANNEL_LABELS = {
 }
 
 _SEGMENT_VALUEPROP = {
-    "distributor":   "distributor margins of 35-42% on pure instant coffee (zero chicory), with Starter Cartons @ Rs 1,999",
-    "retail":        "shelf-ready pure instant coffee at 25-30% retail margin with display stands",
-    "wholesale":     "bulk pure instant coffee at 35-42% margin with official trade invoicing",
-    "horeca":        "pure instant coffee at Rs 4.20/cup with 78% cup margin",
-    "corporate":     "an office coffee pantry program 30% vs retail",
+    "distributor":   "25% trade + 5% cash discount on retail jars and jar packs (Purica, Purista, Bold, Prima are pure coffee), Variety Box starter pack (about Rs 860)",
+    "retail":        "shelf-ready instant coffee jars at 25% trade + 5% cash discount on retail jars and jar packs",
+    "wholesale":     "direct factory rates (25% trade + 5% cash discount on retail jars and jar packs; bulk 1kg+ price on request)",
+    "horeca":        "pure coffee starts at approx Rs 3 a cup, with 25% trade + 5% cash discount on retail jars and jar packs",
+    "corporate":     "an office coffee pantry program at direct factory rates (25% trade + 5% cash discount on retail jars and jar packs)",
     "gifting":       "custom corporate coffee gift hampers from Rs 499",
     "private_label": "private-label coffee manufacturing, MOQ 100 kg, FSSAI compliant",
     "manufacturer":  "consistent industrial pure coffee supply for bakeries and confectionery",
@@ -273,9 +273,9 @@ def linkedin_message(segment: str, name: str = "", city: str = "") -> str:
 def facebook_message(segment: str, name: str = "", city: str = "") -> str:
     greeting = f"Hi {name}," if name else "Hi there,"
     return (
-        f"{greeting} greetings from Purity Beans — 100% pure instant coffee, no chicory, "
+        f"{greeting} greetings from Purity Beans — pure instant coffee (Purica, Purista, Bold, Prima — no chicory), "
         f"FSSAI licensed. We offer {_valueprop(segment)}. Could I send you our catalogue and "
-        f"a complimentary sample? — Hiten, +91 90849 58495"
+        f"our Variety Box starter pack (about Rs 860)? — Hiten, +91 90849 58495"
     )
 
 
@@ -290,7 +290,7 @@ def instagram_message(segment: str, name: str = "", city: str = "") -> str:
         f"{greeting} Hiten here from Purity Beans (Pure Pantry Provisions). "
         f"We offer {_valueprop(segment)}. "
         f"Here's a recent post if useful: {post} "
-        f"Happy to share catalogue + sample — +91 90849 58495"
+        f"Happy to share our catalogue — +91 90849 58495"   # 15 Nov: no sample offer
     )
 
 
@@ -350,3 +350,4 @@ def whatsapp_for_lead(lead) -> str:
     )
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     return TEMPLATES[key]["whatsapp"](name, lead.city or "")
+

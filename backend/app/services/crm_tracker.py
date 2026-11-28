@@ -163,19 +163,19 @@ class CRMTrackerService:
             action_reason = "Prospect replied to email outreach. Schedule introductory call."
         elif lead.status == "MEETING_BOOKED":
             next_action = "Conduct B2B Meeting"
-            action_reason = "Zoom introductory call scheduled. Prepare Purica/Purista samples pitch."
+            action_reason = "Zoom introductory call scheduled. Prepare Variety Box starter pack (about Rs 860) pitch."
         elif lead.status == "MEETING_COMPLETED":
-            next_action = "Dispatch Sample Kit"
-            action_reason = "Meeting complete. Send custom sample kit (Purica/Purista) for tasting."
+            next_action = "Offer Variety Box Starter Pack"
+            action_reason = "Meeting complete. Offer Variety Box starter pack (about Rs 860) and commercial terms."
         elif lead.status == "SAMPLE_SENT":
-            next_action = "Track Delivery"
-            action_reason = "Sample kit dispatched. Monitor Zoho shipping/consignment details."
+            next_action = "Track Starter Pack Delivery"
+            action_reason = "Variety Box starter pack dispatched. Monitor Zoho shipping/consignment details."
         elif lead.status == "DELIVERED":
-            next_action = "Request Feedback"
-            action_reason = "Sample kit delivered. Contact recipient to schedule tasting call."
+            next_action = "Request Product Feedback"
+            action_reason = "Variety Box starter pack delivered. Contact recipient to follow up."
         elif lead.status == "FEEDBACK_PENDING":
-            next_action = "Collect Taste Feedback"
-            action_reason = "Tasting kit in hand. Record taste, aroma, and packaging scores."
+            next_action = "Collect Product Feedback"
+            action_reason = "Variety Box starter pack (about Rs 860) delivered. Record taste, aroma, and packaging feedback."
         elif lead.status == "FEEDBACK_RECEIVED":
             next_action = "Generate Wholesale Proposal"
             action_reason = f"Feedback scores ready (Taste: {lead.sample_taste or 8}/10). Draft custom commercial contract."
@@ -926,7 +926,7 @@ class CRMTrackerService:
         # Revenue Leakage
         leakage_categories = {
             "proposal_stalled": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Proposal Sent > 14 Days"},
-            "sample_no_feedback": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Sample Sent No Feedback"},
+            "sample_no_feedback": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Starter Pack Sent No Feedback"},
             "meeting_no_proposal": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Meeting Completed No Proposal"},
             "tender_no_approval": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Tender Waiting Approval"}
         }

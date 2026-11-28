@@ -104,13 +104,13 @@ class ScenarioPlaybookEngine:
                 allowed=True,
                 requires_human_alert=False,
                 action_type="QUOTATION",
-                recommended_sku="MASTER_CARTON_PB-BLD-100",
+                recommended_sku="MASTER_CARTON_12_JARS",
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
                     f"Thank you for your interest in partnering with Purity Beans for {comp_name}.\n\n"
-                    "We offer distributor partners a 30% margin structure (25% trade discount + 5% cash/advance discount) "
-                    "on factory-direct supply, backed by full GST invoicing for input tax credit.\n\n"
-                    "Our master cartons start from 24/48 units with initial trial orders accepted on COD or advance payment.\n"
+                    "We offer distributor partners 25% trade discount + 5% cash discount on retail jars and jar packs "
+                    "on factory-direct supply, with a GST invoice.\n\n"   # 15 Nov: no tax-credit claim
+                    "Our master cartons are 12 certified glass jars with fast dispatch across India.\n"
                     "Would you like us to share our official distributor rate card and catalogue?"
                 ),
                 next_state="DISTRIBUTOR_PRICING_SENT"
@@ -149,7 +149,7 @@ class ScenarioPlaybookEngine:
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
                     f"Purity Beans premium glass jars offer high shelf appeal and rapid turnover for retail shelves at {comp_name}.\n"
-                    "Our products are 100% barcode registered and FSSAI certified. "
+                    "Our products are barcode registered and FSSAI licensed (22124652000376), GST Compliant. "
                     "We support retailers with attractive trade margins and assorted trial cartons."
                 ),
                 next_state="RETAIL_OFFER_SENT"
@@ -169,7 +169,7 @@ class ScenarioPlaybookEngine:
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
                     f"We provide office pantries at {comp_name} with premium freeze-dried and agglomerated instant coffee, "
-                    "delivering high employee satisfaction at factory-direct rates with 100% GST tax credit.\n\n"
+                    "delivering high employee satisfaction at factory-direct rates, with a GST invoice.\n\n"   # 15 Nov: plain GST fact
                     "Our pantry trial packs allow your team to select their preferred blend before setting up scheduled monthly supply."
                 ),
                 next_state="CORPORATE_PROPOSAL_SENT"
@@ -189,7 +189,7 @@ class ScenarioPlaybookEngine:
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
                     "We completely understand cost efficiency is crucial. Unlike mass-market brands blended with chicory, "
-                    "Purity Beans freeze-dried and pure agglomerated granules are 100% pure coffee. "
+                    "Purity Beans freeze-dried (Purica, Purista) and pure agglomerated (Bold, Prima) granules are pure coffee. "
                     "A single 100g jar yields 50 cups—working out to just ~₹6.50 per cup for our Bold pure coffee, "
                     "delivering far greater yield and zero bitter burnt taste.\n\n"
                     "We recommend evaluating our Bold 100g (₹329) for the optimal balance of strength and economy."
@@ -197,11 +197,11 @@ class ScenarioPlaybookEngine:
                 next_state="PRICE_OBJECTION_HANDLED"
             )
 
-        # SCENARIO G: Sample Requested
+        # SCENARIO G: Starter Pack Requested
         elif scenario_code == SCENARIO_G:
             return PlaybookAction(
                 scenario_code=SCENARIO_G,
-                scenario_title="Sample Request Fulfillment",
+                scenario_title="Starter Pack Offer",
                 target_channel="EMAIL",
                 sla_minutes=60,
                 allowed=True,
@@ -210,13 +210,12 @@ class ScenarioPlaybookEngine:
                 recommended_sku="PB-GOURMET-DUO-50",
                 suggested_copy=(
                     f"Dear {contact_name},\n\n"
-                    "We would be delighted for you to experience Purity Beans. To evaluate our coffee, "
-                    "we offer our Gourmet Duo Mini (Purista + Purica) at a subsidized ₹570 with free shipping "
+                    "We would be delighted for you to experience Purity Beans. You can start with our "
+                    "Variety Box starter pack (about Rs 860) or Gourmet Duo Mini (Purista 50g + Purica 50g, Rs 588) with free shipping above Rs 399 "
                     "and Cash on Delivery: https://www.p3online.in/products/gourmet-duo-mini\n\n"
-                    "If you are a GST-registered business seeking a commercial carton evaluation, please reply with your "
-                    "GSTIN and shipping address for our sample dispatch team."
+                    "Reply with your preferred quantity and shipping address and we will share commercial terms."
                 ),
-                next_state="SAMPLE_OFFER_DISPATCHED"
+                next_state="STARTER_OFFER_DISPATCHED"
             )
 
         # SCENARIO H: No Answer / Unreachable (Cadence Rule)
@@ -389,3 +388,4 @@ class ScenarioPlaybookEngine:
             suggested_copy="Scenario not recognized.",
             next_state="UNKNOWN"
         )
+

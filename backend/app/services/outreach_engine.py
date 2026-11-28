@@ -63,6 +63,10 @@ class Sku:
 
 
 
+# 15 Nov 2026 8:50 PM IST, Hiten: every outreach EMAIL mentions direct factory rates.
+from app.services.email_factory_line import FACTORY_RATES_LINE, add_factory_line  # noqa: E402
+
+
 def margin_line(division_or_lead) -> str:
     '''Only the founder-approved lines (CALL_CONSTRAINTS, 21 Oct). Other segments get no figure.'''
     if hasattr(division_or_lead, 'division') or hasattr(division_or_lead, 'category'):
@@ -70,16 +74,18 @@ def margin_line(division_or_lead) -> str:
     else:
         div = str(division_or_lead or '').lower()
     if any(k in div for k in ('distributor', 'wholesale')):
-        return 'For distributors and wholesalers the 30% margin (25% trade discount + 5% cash discount).'
+        return 'For distributors and wholesalers: 25% trade discount + 5% cash discount on retail jars and jar packs.'
     if 'retail' in div or 'kirana' in div or 'supermarket' in div:
-        return 'For retail the 30% margin (25% trade discount + 5% cash discount).'
+        return 'For retail: 25% trade discount + 5% cash discount on retail jars and jar packs.'
     if 'corporate' in div or 'pantry' in div:
-        return 'Corporate pricing: up to 30% off.'
+        return 'Direct pricing: 25% trade + 5% cash discount on Purity Beans jars and jar packs.'
     return ''
 
 SKUS = {
-    "ultra_blend": Sku("Ultra Blend", "coffee-chicory", "agglomerated", 209, 309),
+    "ultra":       Sku("Ultra", "coffee-chicory", "agglomerated", 209, 309),
+    "ultra_blend": Sku("Ultra", "coffee-chicory", "agglomerated", 209, 309),
     "bold":        Sku("Bold", "pure coffee", "agglomerated", 239, 369),
+    "prima":       Sku("Prima", "pure coffee", "agglomerated", 269, 449),
     "purista":     Sku("Purista", "robusta", "freeze-dried", 319, 509),
     "purica":      Sku("Purica", "arabica", "freeze-dried", 329, 559),
 }
@@ -91,6 +97,106 @@ CLAIMS = {
     "shelf": "Two-year shelf life.",
     "dissolve": "Dissolves in about 30 seconds in hot, cold or milk.",
 }
+
+
+# ── Caterer pitch (4 Nov 2026, Hiten approved 18:42 IST; restored 14 Nov 12:57 IST:
+# "Restore the 4 Nov caterer pitch") ─────────────────────────────────────────
+# Source: backend/drafts/caterer_pitch_20261104.md, with the one approved change:
+# Ultra Blend is 'rich agglomerated' coffee that contains chicory (never freeze-dried).
+# Rules: 'pure' never '100%', no GST claim, no samples, no 'up to 30% off',
+# business number +91 90849 58495. Caterers never get the generic intro.
+CATERER_DIVISIONS = frozenset({"caterer", "catering", "catering_contractor", "event_catering"})
+CATERER_PITCH_MARKER = "Our range for caterers:"
+CATERER_INTRO_SUBJECT = "Coffee for your events: pure coffee at direct factory rates, {company}"
+CATERER_INTRO_BODY = """Hello {who},
+
+We understand {company} serves guests at weddings, parties and corporate events, where the coffee counter has to taste good for every cup and never run short in the middle of a function.
+
+Purity Beans makes instant coffee in India. Our range for caterers:
+\u2022 Bold (agglomerated): pure coffee, no chicory. A strong, consistent cup, good for large batches and milk coffee.
+\u2022 Purista (robusta, freeze-dried): pure coffee, no chicory. A rich cup for premium functions.
+\u2022 Purica (arabica, freeze-dried): pure coffee, no chicory. Smooth and aromatic for high-end events.
+\u2022 Ultra Blend (spray-dried): 80% Arabica, 20% chicory. Suits the classic South-Indian-style taste at a lower cost per cup.
+
+Why caterers use it:
+\u2022 It dissolves in about 30 seconds in hot water, cold water or milk, so your counter staff can serve fast at peak times.
+\u2022 Every jar tastes the same, so the coffee at your 500th plate matches the first.
+\u2022 It comes in sealed, food-grade glass jars with a two-year shelf life, so you can stock up before the wedding season.
+\u2022 Also available in bulk per-kg packs, priced lower since there's no jar cost.
+\u2022 Direct factory rates: 25% trade + 5% cash discount on Purity Beans jars and jar packs. No middleman, so more of the margin goes to you, our partner.
+
+Shall I send the price list for your typical monthly or per-event quantity? You can also call or WhatsApp us on +91 90849 58495.
+
+Warm regards,
+Hiten Jain
+Purity Beans | Pure Pantry Provisions
++91 90849 58495"""
+
+
+# ── Domestic intro subject (Hiten 16 Nov 2026 9:16 PM IST via CRO: "Yes, use the new
+# subject line without the business name"). Every DOMESTIC first-touch email (hotels/F&B,
+# traders/distributors, retail, offices, caterers, ...) uses exactly this subject.
+# Export leads never get it (is_export_lead). In-thread replies keep "Re: <their thread's
+# subject>"; follow-ups keep their own subjects. Bodies are unchanged.
+DOMESTIC_INTRO_SUBJECT = "Direct factory rates (25% trade + 5% cash): Purity Beans instant coffee"
+_EXPORT_FIELDS = ("division", "segment", "region", "lead_source", "searched_category",
+                  "acquisition_source", "lead_owner")
+
+
+def is_export_lead(lead) -> bool:
+    """True for any export lead/path (fail-safe: any export marker -> export)."""
+    for f in _EXPORT_FIELDS:
+        v = str(getattr(lead, f, "") or "").strip().lower()
+        if "export" in v:
+            return True
+    c = str(getattr(lead, "country", "") or "").strip().lower()
+    return bool(c) and c not in ("in", "ind", "india", "bharat")
+
+
+def domestic_intro_subject(lead, current: str) -> str:
+    """The domestic intro subject, or `current` unchanged for an export lead."""
+    if is_export_lead(lead):
+        return current
+    div = str(getattr(lead, "division", "") or "").lower()
+    if any(k in div for k in ("distributor", "wholesale", "trade")):
+        return "Direct factory pricing on Purity Beans instant coffee"
+    return DOMESTIC_INTRO_SUBJECT
+
+
+def domestic_followup_subject(lead, current: str) -> str:
+    """16 Nov 2026 10:08 PM IST (Hiten, card): every DOMESTIC follow-up subject is DOMESTIC_INTRO_SUBJECT,
+    no business name. Unchanged: export leads (is_export_lead) and in-thread replies ("Re: ...")."""
+    cur = str(current or "")
+    if is_export_lead(lead) or cur.strip().lower().startswith("re:"):
+        return current
+    return DOMESTIC_INTRO_SUBJECT
+
+
+def thread_reply_subject(last_subject: str | None, fallback: str) -> str:
+    """'Re: <subject of the thread being answered>' so the reply stays in that thread."""
+    import re as _re
+    base = _re.sub(r"^\s*((re|fw|fwd)\s*:\s*)+", "", str(last_subject or ""), flags=_re.I).strip()
+    return f"Re: {base}" if base else fallback
+
+
+def is_caterer(lead) -> bool:
+    return str(getattr(lead, "division", "") or "").strip().lower() in CATERER_DIVISIONS
+
+
+def caterer_intro(company: str, contact_name: str = "", email: str = "") -> tuple[str, str]:
+    who = (contact_name or "").strip() or (f"{company} team" if company else "Sir/Madam")
+    if company:
+        subject = CATERER_INTRO_SUBJECT.format(company=company)
+        body = CATERER_INTRO_BODY.format(company=company, who=who)
+    else:
+        subject = "Coffee for your events: pure coffee at direct factory rates"
+        body = CATERER_INTRO_BODY.replace(
+            "We understand {company} serves guests",
+            "We understand you serve guests",
+        ).format(company="", who=who)
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import apply_generic_inbox_greeting
+    return subject, apply_generic_inbox_greeting(email, company, body)
 
 
 @dataclass
@@ -110,14 +216,14 @@ PITCHES: dict[str, Pitch] = {
         "Distributor",
         "We understand {company} manages distribution channels where FMCG margins are key.",
         ["FMCG trade margins", "Uniform MRP across channels", "No supply lag"],
-        ["purista", "bold"],
+        ["purica", "purista", "prima", "bold", "ultra_blend"],
         "Shall I send pricing?",
         forbid=["employee pantry", "retail shelf"]),
     "wholesaler": Pitch(
         "Wholesaler",
         "We understand {company} handles wholesale trade where volume and margin protect the deal.",
         ["Bulk trading margins", "Uniform pricing to protect wholesale", "No supply lag"],
-        ["purista", "bold"],
+        ["purica", "purista", "prima", "bold", "ultra_blend"],
         "Shall I send pricing?",
         forbid=["employee pantry", "retail shelf"]),
     "modern_trade": Pitch(
@@ -160,7 +266,7 @@ PITCHES: dict[str, Pitch] = {
         "We understand {company} coordinates workplace refreshment solutions where consistent quality and simple procurement keep employees satisfied.",
         ["Direct institutional pricing for office volumes", "Scheduled dispatch so your pantry is never out of stock", "pure coffee — zero chicory filler for a clean taste"],
         ["purica", "purista", "bold"],
-        "Would you like office pantry sample kits for your admin team to try?",
+        "Shall I share our office pantry range and rates for your admin team?",   # 15 Nov: no sample offer
         forbid=["retail shelf", "trade margins"]),
     "manufacturing": Pitch(
         "Manufacturing",
@@ -180,21 +286,21 @@ PITCHES: dict[str, Pitch] = {
         "Hotel",
         "We understand {company} runs premium hospitality spaces where beverage quality matters.",
         ["Premium freeze-dried coffee", "pure coffee, no chicory", "Volume pricing"],
-        ["ultra_blend", "purista"],
+        ["purica", "purista", "prima", "bold", "ultra_blend"],
         "Shall I send the range?",
         forbid=["retail shelf", "employee pantry"]),
     "restaurant": Pitch(
         "Restaurant",
         "We understand {company} operates premium food service venues.",
         ["Premium freeze-dried coffee", "pure coffee, no chicory", "Volume pricing"],
-        ["ultra_blend", "purista"],
+        ["purica", "purista", "prima", "bold", "ultra_blend"],
         "Shall I send the range?",
         forbid=["retail shelf", "employee pantry"]),
     "cafe": Pitch(
         "Cafe",
         "We understand {company} operates cafe operations where taste consistency is key.",
         ["Premium freeze-dried coffee", "pure coffee, no chicory", "Volume pricing"],
-        ["ultra_blend", "purista"],
+        ["purica", "purista", "prima", "bold", "ultra_blend"],
         "Would you like to review our trade pricing?",
         forbid=["retail shelf", "employee pantry"]),
     "hospital": Pitch(
@@ -260,6 +366,17 @@ PITCHES: dict[str, Pitch] = {
         ["bold", "purica"],
         "Shall I send some information regarding our wholesale range?",
         forbid=["employee pantry", "shelf space"]),
+    "caterer": Pitch(   # 4 Nov 2026 Hiten 18:42 IST, restored 14 Nov (drafts/caterer_pitch_20261104.md)
+        "Caterer",
+        "We understand {company} serves guests at weddings, parties and corporate events, where the coffee counter has to taste good for every cup and never run short.",
+        ["Pure coffee, no chicory (Purica, Purista, Bold, Prima) for a consistent cup across hundreds of guests",
+         "Dissolves in about 30 seconds in hot water or milk, so counters serve fast at peak times",
+         "Sealed glass jars with a two-year shelf life, so you can stock up before the wedding season",
+         "Also available in bulk per-kg packs, priced lower since there's no jar cost",   # Hiten 14 Nov 1:26 PM IST
+         FACTORY_RATES_LINE],   # Hiten 15 Nov 8:50 PM IST (replaces the equivalent "up to 30% off" bullet)
+        ["bold", "purista"],
+        "Shall I send the price list for your typical per-event quantity?",
+        forbid=["retail shelf", "employee pantry", "trade margins", "freeze-dried ultra", "100%", "gst", "free sample"]),
     "unknown": Pitch(
         "General Wholesale",
         "We understand {company} values quality beverages and reliable partners.",
@@ -290,10 +407,10 @@ def pitch_for(division: str) -> Pitch:
         "tender": "institutional_buyer",
         "horeca": "needs_reclassification",
         "education_mess": "needs_reclassification",
-        "caterer": "restaurant",
-        "catering": "restaurant",
-        "catering_contractor": "restaurant",
-        "event_catering": "restaurant",
+        # 14 Nov 2026 (Hiten "Restore the 4 Nov caterer pitch"): caterers get their own pitch
+        "catering": "caterer",
+        "catering_contractor": "caterer",
+        "event_catering": "caterer",
         "banquet": "restaurant",
         "bakery": "restaurant",
         "manufacturer": "institutional_buyer",
@@ -343,15 +460,17 @@ def choose_stage(sent_count: int, replied: bool, days_since_last: int | None) ->
 _ANGLE = {
     "followup_1": "Since coffee is bought again every few weeks, it tends to be judged on "
                   "repeat demand rather than a single order.",
-    "followup_2": "If it helps, we can start with a sample so nothing is committed before "
-                  "you have tasted it.",
+    # 15 Nov 2026: no proactive sample offers (Hiten's standing rule). Samples are
+    # discussed only in replies to a lead who asked for one.
+    "followup_2": "If it helps, I can send the catalogue and our rate card first, so you "
+                  "can compare before committing to anything.",
     "founder_note": "I will stop writing after this — if it is ever useful, my number is below.",
 }
 
 
 def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
                 days_since_last: int | None, signature: str,
-                rel: dict | None = None) -> dict:
+                rel: dict | None = None, last_subject: str | None = None) -> dict:
     """
     Returns subject, body, and the reasoning the founder reviews before approving.
     Everything referenced is either a real SKU or a fact stored in Business Memory.
@@ -370,6 +489,9 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
     used = []
     dm = (mem.get("decision_maker") or "").strip()
     greet = f"Dear {dm}," if dm else "Dear Sir/Madam,"
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import outreach_greeting
+    greet = outreach_greeting(getattr(lead, "email", "") or "", company, greet)
     if dm:
         used.append(f"decision maker: {dm}")
 
@@ -379,48 +501,54 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
     # founder is the specific failure this guards against.
     cont = continuity_line(rel or {}, mem)
     
-    if stage == "intro":
+    _caterer = is_caterer(lead)
+    if stage == "intro" and _caterer:
+        # The approved caterer pitch, verbatim (Hiten 4 Nov 18:42 IST, restored 14 Nov).
+        _cs, body = caterer_intro(company, dm, email=getattr(lead, "email", "") or "")
+    elif stage == "intro":
         city_part = f" in {lead.city}" if lead.city else ""
         div = (getattr(lead, "division", "") or "").lower().strip()
+        from app.services.email_greeting import came_across_line
         
         is_verified = div not in ("", "unknown", "needs_reclassification")
         
         if is_verified:
             if div in ("distributor", "wholesaler"):
-                why_line = f"I came across {company}{city_part} while researching food distribution businesses in your region."
+                why_line = came_across_line(company, lead.city, "while researching food distribution businesses in your region.")
                 prop_line = "We are exploring distribution opportunities for Purity Beans and wanted to see whether the range could be relevant to your network."
                 cta = "Would you be open to reviewing our catalogue and distributor pricing?"
             elif div in ("retail_kirana", "retail"):
-                why_line = f"I came across {company}{city_part} while researching retail stores in your region."
+                why_line = came_across_line(company, lead.city, "while researching retail stores in your region.")
                 prop_line = "We are expanding retail availability of Purity Beans and wanted to explore whether the range could be relevant for your store."
                 cta = "May I share our catalogue and retailer pricing?"
             elif div in ("supermarket", "grocery_chain", "modern_trade"):
-                why_line = f"I came across {company}{city_part} while researching modern trade and supermarket outlets in your region."
+                why_line = came_across_line(company, lead.city, "while researching modern trade and supermarket outlets in your region.")
                 prop_line = "We are expanding the retail presence of Purity Beans and would like to explore a potential listing with your stores."
                 cta = "Would it be useful if I shared our product catalogue and trade terms?"
             elif div in ("corporate_office", "office_pantry", "manufacturing", "facility_management", "hospital", "school", "college", "government", "institutional_buyer"):
-                why_line = f"I came across {company}{city_part} while researching organizations and workspace facility networks in your region."
+                why_line = came_across_line(company, lead.city, "while researching organizations and workspace facility networks in your region.")
                 prop_line = "We supply instant coffee for workplace and pantry requirements and wanted to understand whether this may be relevant to your organisation."
                 cta = "May I share our institutional range for consideration?"
             elif div in ("hotel", "restaurant", "cafe", "horeca"):
-                why_line = f"I came across {company}{city_part} while researching hospitality and F&B venues in your region."
+                why_line = came_across_line(company, lead.city, "while researching hospitality and F&B venues in your region.")
                 prop_line = "We wanted to explore whether Purity Beans could be relevant to your beverage requirements."
                 cta = "Would you be open to reviewing our range and trade pricing?"
             else:
-                why_line = f"I came across {company}{city_part} while researching businesses in your region."
+                why_line = came_across_line(company, lead.city, "while researching businesses in your region.")
                 prop_line = "We are reaching out to explore potential opportunities to work with your organization."
                 cta = "Would you be open to reviewing our catalogue and trade pricing?"
         else:
-            why_line = f"I came across {company}{city_part} while researching businesses in your region that may have a potential requirement for our instant coffee range."
+            why_line = came_across_line(company, lead.city, "while researching businesses in your region that may have a potential requirement for our instant coffee range.")
             prop_line = "We are reaching out to explore whether our instant coffee portfolio is relevant to your operations."
             cta = "Would you be open to reviewing our catalogue and trade pricing?"
 
         starter_carton_lines = [
-            "You can also order our Starter Cartons directly for evaluation:",
-            "• Variety Box (Rs 877): https://www.p3online.in/products/variety-box",
-            "• Gourmet Duo Mini (Rs 570): https://www.p3online.in/products/gourmet-duo-mini",
+            "Commercial Supply Specifications:",
+            "• Master carton: 12 certified food-grade glass jars (lead-free)",
+            "• Pricing: Direct factory rates: 25% trade + 5% cash discount on retail jars and jar packs, no commission",
+            "• Invoicing & Logistics: Official trade invoicing with fast dispatch across India",
             "",
-            "If WhatsApp is more convenient, reply with your WhatsApp number and we can share trade rates there.",
+            "If WhatsApp is more convenient, I can share our catalogue and B2B pricing there. If you would like that, simply reply with your WhatsApp number — or let me know if we can use the number you provided.",
         ]
 
         body_lines = [
@@ -430,9 +558,11 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
             "",
             f"{why_line} {prop_line}",
             "",
-            "Purity Beans is a premium instant coffee brand of Pure Pantry Provisions. We offer pure coffee with zero artificial additives.",
+            "Purity Beans is small-batch, carefully hand-selected high-quality crop instant coffee from Pure Pantry Provisions. We offer pure coffee with zero artificial additives.",
             "",
-            "We are FSSAI licensed and MSME registered, with reliable PAN-India supply.",
+            FACTORY_RATES_LINE,   # Hiten 15 Nov 8:50 PM IST
+            "",
+            "We're FSSAI Licensed, MSME Registered, GST Compliant, with reliable PAN-India supply.",
             "",
             *starter_carton_lines,
             "",
@@ -446,9 +576,15 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
             lines += [cont, ""]
             used.append(f"prior contact via {(rel or {}).get('last_channel')}")
         elif stage == "reply":
-            lines += [f"Thank you for coming back to me about {company}.", ""]
+            if company:
+                lines += [f"Thank you for coming back to me about {company}.", ""]
+            else:
+                lines += ["Thank you for coming back to me.", ""]
         else:
-            lines += [f"Following up on my note about coffee supply for {company}.", ""]
+            if company:
+                lines += [f"Following up on my note about coffee supply for {company}.", ""]
+            else:
+                lines += ["Following up on my note about coffee supply.", ""]
 
         supplier = (mem.get("current_supplier") or "").strip()
         if supplier:
@@ -464,13 +600,13 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
         
         requirement_text = ""
         if "economical" in all_text_lower or "budget" in all_text_lower:
-            requirement_text = "Regarding your interest in our more economical options, our Ultra Blend and Bold agglomerated coffees offer excellent quality at a highly competitive price point."
+            requirement_text = "Regarding your interest in our more economical options, our Ultra and Bold agglomerated coffees offer excellent quality at a highly competitive price point."
         elif "freeze-dried" in all_text_lower or "premium" in all_text_lower or "arabica" in all_text_lower or "robusta" in all_text_lower:
             requirement_text = "Regarding your interest in premium freeze-dried coffees, our Purica (pure Arabica) and Purista (pure Robusta) offer a premium cup profile comparable to fresh brew."
         elif "100g" in all_text_lower or "100 g" in all_text_lower:
-            requirement_text = "Regarding your requirement for 100 g pack sizes, our full range (Purica, Purista, Bold, Ultra Blend) is available in lead-free 100 g glass jars."
+            requirement_text = "Regarding your requirement for 100 g pack sizes, our full range (Purica, Purista, Prima, Bold, Ultra) is available in lead-free 100 g glass jars."
         elif "margin" in all_text_lower or "commission" in all_text_lower or "distributor margin" in all_text_lower:
-            requirement_text = "Regarding your question about trade margins, we offer distributors a competitive margin of 35% to 42% on MRP, depending on volume commitments."
+            requirement_text = "Regarding your question about trade terms, we offer 25% trade discount + 5% cash discount on retail jars and jar packs."
         elif "sample" in all_text_lower or "try" in all_text_lower:
             requirement_text = "We would be happy to share our range for your evaluation. Please let us know your requirements."
 
@@ -481,6 +617,8 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
         lines += ["I am writing from Pure Pantry Provisions about Purity Beans instant coffee.", ""]
         lines += [b if b.startswith("•") else f"• {b}" for b in p.focus]
         lines.append("")
+        if FACTORY_RATES_LINE not in p.focus:          # Hiten 15 Nov 8:50 PM IST
+            lines += [FACTORY_RATES_LINE, ""]
 
         if "economical" in all_text_lower:
             lines.append("Our economical coffee options:")
@@ -516,11 +654,10 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
 
         lines += [
             "",
-            "You can also order our Starter Cartons directly for evaluation:",
-            "• Variety Box (Rs 877): https://www.p3online.in/products/variety-box",
-            "• Gourmet Duo Mini (Rs 570): https://www.p3online.in/products/gourmet-duo-mini",
+            "You can also order our Starter Carton directly for evaluation:",
+            "• Starter Carton (Rs 955 — 5 × 50g jars: Ultra, Bold, Prima, Purica, Purista): https://www.p3online.in/products/starter-carton",
             "",
-            "If WhatsApp is more convenient, reply with your WhatsApp number and we can share trade rates there.",
+            "If WhatsApp is more convenient, I can share our catalogue and B2B pricing there. If you would like that, simply reply with your WhatsApp number — or let me know if we can use the number you provided.",
             ""
         ]
 
@@ -531,13 +668,33 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
     # failure being fixed, so it is asserted rather than trusted.
     leaked = [f for f in p.forbid if f.lower() in body.lower()]
 
-    subj = {
-        "intro": f"Purity Beans instant coffee — {company}",
-        "reply": f"Re: Purity Beans instant coffee — {company}",
-        "followup_1": f"Following up — Purity Beans for {company}",
-        "followup_2": f"Purity Beans range for {company}",
-        "founder_note": f"Last note from me — Purity Beans, {company}",
-    }[stage]
+    if company:
+        subj = {
+            "intro": f"Purity Beans instant coffee — {company}",
+            "reply": f"Re: Purity Beans instant coffee — {company}",
+            "followup_1": f"Following up — Purity Beans for {company}",
+            "followup_2": f"Purity Beans range for {company}",
+            "founder_note": f"Last note from me — Purity Beans, {company}",
+        }[stage]
+        if stage == "intro" and _caterer:
+            subj = CATERER_INTRO_SUBJECT.format(company=company)
+    else:
+        subj = {
+            "intro": "Purity Beans instant coffee",
+            "reply": "Re: Purity Beans instant coffee",
+            "followup_1": "Following up — Purity Beans",
+            "followup_2": "Purity Beans range",
+            "founder_note": "Last note from me — Purity Beans",
+        }[stage]
+        if stage == "intro" and _caterer:
+            subj = "Coffee for your events: pure coffee at direct factory rates"
+    # 16 Nov 2026 (Hiten 9:16 PM IST): domestic intros -> DOMESTIC_INTRO_SUBJECT; export untouched.
+    if stage == "intro":
+        subj = domestic_intro_subject(lead, subj)
+    elif stage == "reply":
+        subj = thread_reply_subject(last_subject, subj)
+    elif stage in ("followup_1", "followup_2", "founder_note"):
+        subj = domestic_followup_subject(lead, subj)   # 16 Nov 2026 10:08 PM IST (Hiten)
 
     return {
         "subject": subj,
@@ -680,7 +837,10 @@ def as_call_brief(lead, mem: dict, rel: dict) -> dict:
     return {
         "who": mem.get("decision_maker") or "decision maker not yet known — ask for the owner",
         "business": f"{lead.company} · {p.label} · {lead.city or 'city unknown'}",
-        "why_they_buy": p.context.format(company=lead.company),
+        "why_they_buy": (p.context.format(company=lead.company) if company else
+                      p.context.replace("We understand {company} ", "We understand you ")
+                               .replace("{company}", "you")
+                               .replace("{city}", getattr(lead, "city", None) or "your area")),
         "history": (f"{rel['touches']} previous contact(s) via {', '.join(rel['channels_used'])}"
                     if rel["touches"] else "no previous contact"),
         "opening": (f"Namaste, am I speaking with {mem['decision_maker']}?"

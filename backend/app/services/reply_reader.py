@@ -176,6 +176,10 @@ def draft_reply(lead, reply_text: str, classification: dict,
     intent = classification.get("intent", "UNCLEAR")
     dm = (mem.get("decision_maker") or "").strip()
     greet = f"Dear {dm}," if dm else "Dear Sir/Madam,"
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import outreach_greeting
+    from app.services.lead_quality import display_name as _dn
+    greet = outreach_greeting(getattr(lead, "email", "") or "", _dn(getattr(lead, "company", "") or ""), greet)
 
     try:
         p = pitch_for(getattr(lead, "division", "") or "")
@@ -199,8 +203,7 @@ def draft_reply(lead, reply_text: str, classification: dict,
         lines.append("Our published MRPs, the same across every channel:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
-        lines += ["", "On trade that is 25% off the MRP above, plus a further 5% "
-                      "cash discount on advance payment — up to 30% margin for you. "
+        lines += ["", "On trade that is 25% trade + 5% cash discount on retail jars and jar packs, no commission. "
                       "The coffee lands near Rs 4.20 a cup to serve.",
                   "", "Tell me the volumes you would take monthly and I will put "
                       "the exact buying price on paper."]
@@ -257,7 +260,11 @@ def draft_reply(lead, reply_text: str, classification: dict,
         "NOT_INTERESTED": "Noted, with thanks",
     }
     return {
-        "subject": f"Re: {subject_map.get(intent, 'Purity Beans')} — {lead.company}",
+        "subject": (
+            f"Re: {subject_map.get(intent, 'Purity Beans')} — {lead.company}"
+            if (getattr(lead, "company", "") or "").strip()
+            else f"Re: {subject_map.get(intent, 'Purity Beans')}"
+        ),
         "body": "\n".join(lines),
         "intent": intent,
         "why_this_draft": (f"{classification.get('label')} — triggered by "

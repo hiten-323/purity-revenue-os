@@ -314,7 +314,7 @@ ACTION_TYPE_LABELS = {
     "whatsapp": ("Run AI Call",     "Hindi AI call script", "ai_call"),
     "ai_call":  ("Founder Call",    "Personal call from Hiten", "founder_call"),
     "founder":  ("Book Meeting",    "Schedule demo/tasting", "meeting"),
-    "meeting":  ("Send Sample",     "Dispatch sample kit", "sample"),
+    "meeting":  ("Offer starter pack", "Offer Variety Box starter pack (about Rs 860)", "sample"),
     "sample":   ("Send Proposal",   "Customised pricing proposal", "proposal"),
     "proposal": ("Follow Up",       "Close the deal", "close"),
     "won":      ("Plan Reorder",    "Predict next reorder", "reorder"),
@@ -356,7 +356,7 @@ def classify_action(d: "LeadDecision") -> Optional[dict]:
     elif prog in (7, 8):
         action = ("meeting", "Confirm Meeting", "Lead replied — lock in a time", False, 10)
     elif prog == 9:
-        action = ("sample", "Dispatch Sample", "Meeting done — ship the tasting kit", False, 15)
+        action = ("sample", "Offer starter pack", "Meeting done — offer Variety Box starter pack (about Rs 860)", False, 15)
     elif prog == 10 and d.days_stalled >= 2:
         action = ("proposal", "Send Proposal", f"Sample sent {d.days_stalled}d ago — follow up with pricing", False, 20)
     elif prog == 11:

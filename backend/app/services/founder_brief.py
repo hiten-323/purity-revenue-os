@@ -67,7 +67,7 @@ def generate_brief(db: Session) -> dict:
             action_name = f"Call {l.company} to Book Meeting"
             time_req = 0.25
         elif status_upper == "MEETING_COMPLETED":
-            action_name = f"Send Sample Kit to {l.company}"
+            action_name = f"Offer Variety Box starter pack (about Rs 860) to {l.company}"
             time_req = 0.083
         elif status_upper == "FEEDBACK_PENDING":
             action_name = f"Call {l.company} for Feedback"
@@ -145,7 +145,7 @@ def generate_brief(db: Session) -> dict:
     
     q5 = [
         f"Call {best_action_lead.company if best_action_lead else 'XYZ Distributor'} (Potential {fmt_val(best_action_rev)})",
-        f"Send Sample Kit to {active[0].company if len(active) > 0 else 'ABC Tech'}",
+        f"Offer Variety Box starter pack (about Rs 860) to {active[0].company if len(active) > 0 else 'ABC Tech'}",
         f"Approve Bid for {active[1].company if len(active) > 1 else 'Railway Tender'}"
     ]
     

@@ -41,19 +41,18 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         "description": "First outreach to a new qualified buyer.",
         "ai_call": {
             "opening": "Namaste {name} ji, kya main 2 minute baat kar sakta hun? Main Hiten Jain bol raha hun Purity Beans coffee se.",
-            "hook": "Hum {city} ke top cafes aur retail partners ko 100% pure instant coffee provide kar rahe hain — direct factory rates par.",
-            "value_prop": "Chicory-free premium blend hai jo counter par direct sell hota hai. Distributor aur cafe partners ke liye direct 30% margin hai.",
-            "cta": "Kya main WhatsApp par hamara 12-Jar Starter Trial Carton details share kar sakta hun?",
+            "hook": "Hum {city} ke cafes aur retail partners ko pure instant coffee (Purica, Purista, Bold, Prima) provide kar rahe hain — direct factory rates par.",
+            "value_prop": "Retail jars aur jar packs par direct 25% trade + 5% cash discount milta hai, no MOQ.",
+            "cta": "Kya main WhatsApp par hamara Variety Box starter pack (about Rs 860) aur catalogue details share kar sakta hun?",
         },
         "whatsapp": (
             "Namaste {name} ji 🙏\n\n"
             "Main Hiten Jain hun — Purity Beans (Pure Pantry Provisions) ka Founder.\n"
-            "{city} mein aapke business ke liye hamari 100% Pure Instant Coffee (Zero Chicory) ka rate list share kar raha hun.\n\n"
-            "🔥 Cafe & Retailers Special:\n"
-            "• Direct Factory Rates (30% Gross Margin)\n"
-            "• ₹4.20 per cup cost vs ₹18-₹25 selling price\n"
-            "• 12-Jar Starter Trial Carton available (No heavy commitment)\n\n"
-            "Kya main sample details bhej sakta hun?\n"
+            "{city} mein aapke business ke liye Purity Beans Instant Coffee (Purica, Purista, Bold, Prima — pure coffee, no chicory) ka rate list share kar raha hun.\n\n"
+            "• Direct Factory Rates: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ)\n"
+            "• Pure coffee starts at approx Rs 3 a cup\n"
+            "• Variety Box starter pack (about Rs 860, 15% off Rs 1,012) available\n\n"
+            "Kya main catalogue aur trade details bhej sakta hun?\n"
             "📞 +91 90849 58495"
         ),
         "email_subject": "Wholesale Coffee Supply & Starter Carton Trial — Purity Beans",
@@ -66,31 +65,29 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         "whatsapp": (
             "Namaste {name} ji, Purity Beans coffee se Hiten bol raha hun. "
             "Aapko call kiya tha par shayad aap busy the. "
-            "Aapki convenience par hum hamara B2B coffee catalogue aur 12-jar starter sample offer WhatsApp kar sakte hain. "
+            "Aapki convenience par hum hamara B2B coffee catalogue aur Variety Box starter pack (about Rs 860) offer WhatsApp kar sakte hain. "
             "Jab bhi free hon, ek message kar dijiyega. Dhanyawad!"
         ),
         "email_subject": "Quick touchpoint regarding coffee supply for {company} — Purity Beans",
     },
     "CONSENT_CATALOGUE_OPT_IN": {
-        "description": "Buyer requested rate list, catalogue or sample information.",
+        "description": "Buyer requested rate list or catalogue information.",
         "whatsapp": (
             "Namaste {name} ji! 🙏\n\n"
-            "Jaise humne baat ki thi, yahan Purity Beans ka B2B Wholesale Rate Sheet aur Product Specs hain:\n\n"
-            "📦 Special Starter Carton Offer:\n"
-            "• 12 Glass Jars (100g Bold Pure Agglomerated Coffee — 100% Pure Coffee, Zero Chicory)\n"
-            "• Direct Factory Price: ₹1,999 (Free Express Courier)\n"
-            "• Free Tabletop Acrylic Display Stand included\n"
-            "• 100% Satisfaction or Money-Back Guarantee\n\n"
-            "Aapka dispatch address yahan confirm kar dijiye, hum aaj hi sample carton nikalwa dete hain."
+            "Jaise humne baat ki thi, yahan Purity Beans ka B2B Rate Sheet aur Product Specs hain:\n\n"
+            "• Direct Factory Terms: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ)\n"
+            "• Starter Pack: Variety Box (4x50g Ultra Blend, Bold, Purista, Purica) — about Rs 860 (15% off Rs 1,012)\n"
+            "• Free shipping above Rs 399 | FSSAI 22124652000376 | GST Compliant\n\n"
+            "Apni preferred quantity aur dispatch address confirm kar dijiye."
         ),
         "email_subject": "Purity Beans — B2B Catalogue, Margin Breakdown & Starter Carton Offer",
     },
     "CALLBACK_SCHEDULED": {
         "description": "Scheduled callback at a specific time requested by the decision maker.",
         "ai_call": {
-            "opening": "Namaste {name} ji, Purity Beans se Hiten bol raha hun. Aapne coffee sampling aur rates ke baare mein baat karne ke liye is waqt ka time diya tha.",
-            "hook": "Maine hamari commercial rate list aur 12-jar starter trial carton details ready rakhi hain.",
-            "cta": "Kya aap chahenge ki main delivery address verify karke starter carton aaj dispatch schedule kar dun?",
+            "opening": "Namaste {name} ji, Purity Beans se Hiten bol raha hun. Aapne coffee catalogue aur rates ke baare mein baat karne ke liye is waqt ka time diya tha.",
+            "hook": "Maine hamari commercial rate list aur Variety Box starter pack (about Rs 860) details ready rakhi hain.",
+            "cta": "Kya aap chahenge ki main delivery address verify karke order dispatch schedule kar dun?",
         },
         "whatsapp": (
             "Namaste {name} ji, humne {time} par callback schedule kiya tha. "
@@ -100,22 +97,20 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
     "PRICE_OBJECTION": {
         "description": "Buyer says: 'Too expensive' or 'Local brands are cheaper'.",
         "ai_call": {
-            "rebuttal": "Main samajh sakta hun {name} ji. Par market mein 70% brands coffee mein 30-40% chicory mix karte hain. Purity Beans 100% pure premium coffee hai — iska ek cup aapko ₹4.20 ka padta hai, aur counter par ₹18 se ₹25 mein easily bikta hai. Net 76% profit margin hai aapke liye.",
-            "cta": "Aap sirf ek 12-jar starter carton test kijiye, agar taste aur sales pasand na aaye toh 100% refund.",
+            "rebuttal": "Main samajh sakta hun {name} ji. Purity Beans ki Purica, Purista, Bold aur Prima pure coffee (no chicory) hain — pure coffee starts at approx Rs 3 a cup, aur retail jars par 25% trade + 5% cash discount milta hai.",
+            "cta": "Aap hamara Variety Box starter pack (about Rs 860) try kar sakte hain, no MOQ.",
         },
         "whatsapp": (
             "Namaste {name} ji, pricing ke baare mein quick clarity:\n\n"
-            "Purity Beans 100% pure coffee hai (Zero Chicory). Yield double aati hai:\n"
-            "☕ Cost per cup: Sirf ₹4.20\n"
-            "💰 Customer selling price: ₹18 - ₹25\n"
-            "📈 Profit per cup: ₹14+ (76% gross profit)\n\n"
-            "Test run ke liye hamara 12-jar starter trial pack risk-free hai with money-back guarantee."
+            "Purity Beans ki Purica, Purista, Bold aur Prima pure coffee (zero chicory) hain — pure coffee starts at approx Rs 3 a cup.\n"
+            "Direct factory rates: 25% trade + 5% cash discount on retail jars and jar packs (no MOQ).\n\n"
+            "Start ke liye Variety Box starter pack (about Rs 860) available hai."
         ),
     },
     "SUPPLIER_OBJECTION": {
         "description": "Buyer says: 'Already have a supplier' (e.g. Nescafe/Bru/Local vendor).",
         "ai_call": {
-            "rebuttal": "Bilkul theek hai sir, aap apne regular bulk supply vendor ko continue rakhiye. Hum aapka supplier replace nahi karna chahte. Hamara suggestion hai ki front counter par hamara premium 100% pure glass jar display rakhein un customers ke liye jo rich premium coffee mangte hain.",
+            "rebuttal": "Bilkul theek hai sir, aap apne regular supplier ko continue rakhiye. Hum aapka supplier replace nahi karna chahte — Purity Beans ko aap backup instant coffee brand ke roop mein rakh sakte hain, front counter par pure glass jar display ke liye.",
             "cta": "Aap bas ek counter display carton (12 jars) test kijiye. Isse aapki premium billing increase hogi.",
         },
         "whatsapp": (
@@ -126,17 +121,16 @@ SCENARIO_SCRIPTS: Dict[str, Dict[str, Any]] = {
         ),
     },
     "SAMPLE_FOLLOWUP_CLOSE": {
-        "description": "Follow-up after sample kit / tasting was received by the buyer.",
+        "description": "Follow-up after Variety Box starter pack was received by the buyer.",
         "ai_call": {
-            "opening": "Namaste {name} ji, Purity Beans se Hiten bol raha hun. Aapke pass hamara coffee sample deliver ho gaya tha — taste kaisa laga aapki team ko?",
-            "hook": "Hamare sabhi cafe aur retail partners ne aroma aur rich crema ko bahut pasand kiya hai.",
-            "cta": "Aapka pehla commercial batch (12-jar starter carton ya 5-carton distributor lot) confirm karein?",
+            "opening": "Namaste {name} ji, Purity Beans se Hiten bol raha hun. Aapke pass hamara Variety Box starter pack deliver ho gaya tha — taste kaisa laga aapki team ko?",
+            "hook": "Hamare cafe aur retail partners ne aroma aur rich crema ko bahut pasand kiya hai.",
+            "cta": "Aapka agla order direct factory terms (25% trade + 5% cash discount on retail jars and jar packs, no MOQ) par confirm karein?",
         },
         "whatsapp": (
-            "Namaste {name} ji! Umeed hai aapko hamara coffee sample pasand aaya hoga ☕\n\n"
-            "Commercial trial ke liye kya hum aapke yahan hamara 12-Jar Starter Carton @ ₹1,999 dispatch karein? "
-            "Free shipping aur counter display stand sath mein aayega. "
-            "Please confirm kar dijiye!"
+            "Namaste {name} ji! Umeed hai aapko hamara Variety Box starter pack pasand aaya hoga ☕\n\n"
+            "Agle order par aapko 25% trade + 5% cash discount on retail jars and jar packs milega (no MOQ, free shipping above Rs 399). "
+            "Please apni preferred quantity confirm kar dijiye!"
         ),
     },
     "OPT_OUT_SUPPRESSION": {

@@ -65,7 +65,7 @@ OPENER_VARIANTS: dict[str, dict[str, str]] = {
         "instruction": ("After the disclosure, lead with the permitted product "
                         "facts in one sentence: clean instant coffee in glass "
                         "jars, India's Cleanest Instant Coffee, no fillers. Never "
-                        "say 100%. Pure coffee / no chicory only for Purica, Purista, Bold, Prima - never Ultra Blend. Then ask "
+                        "say 100%. Pure coffee / no chicory only for Purica, Purista, Bold, Prima. Ultra Blend is a rich agglomerated coffee that contains chicory. Then ask "
                         "if it could be useful for them."),
     },
     "sample_offer": {
@@ -93,14 +93,14 @@ OPENER_VARIANTS: dict[str, dict[str, str]] = {
     # E4 (founder-approved 2026-10-22): micro opener with persona name Vrini.
     # Disclosure (AI + Purity) kept; stock question only, no claims.
     "e4_micro": {
-        "label": "E4 micro opener: Purity Beans se AI assistant Vrini + stock question",
+        "label": "E4 micro opener: Purity Beans se AI assistant Vrini",
         "instruction": (
             "The spoken opening already introduced you as Vrini, the Purity Beans AI assistant, "
-            "and asked whether they stock instant coffee. Wait for the answer. Do NOT re-introduce "
-            "yourself. If yes or maybe, offer the catalogue. Never offer samples. No prices, "
-            "discounts, margins or certifications before they engage."
+            "asking whether they stock or use instant coffee. Wait for their answer. Do NOT re-introduce yourself. "
+            "If they express interest or want details, offer to share the catalogue on WhatsApp. "
+            "If they request a callback, decline, or express frustration, politely say one short goodbye line and record the outcome immediately."
         ),
-        "opening": "नमस्ते जी, Purity Beans से AI assistant Vrini। Instant coffee stock या use करते हैं?",
+        "opening": "नमस्ते जी, Purity Beans से Vrini बोल रही हूँ, AI assistant। क्या आप instant coffee use करते हैं?",
     },
     # E2 (founder-approved 2026-10-13): stock check. Disclosure + Purity Beans
     # instant coffee (glass jar, confirmed fact) + 20-second ask whether they
@@ -126,12 +126,9 @@ OPENER_VARIANTS: dict[str, dict[str, str]] = {
         "instruction": (
             "The spoken opening already asked whether they stock instant coffee. Wait for the answer. "
             "If yes or maybe, say we supply clean instant coffee in glass jars (India's Cleanest "
-            "Instant Coffee) and offer the catalogue. Never offer samples. The ONLY confirmed figure "
-            "is the distributor margin: lead with up to 30% (25% trade discount + 5% cash discount); only on "
-            "margin pushback up to 35% max (25% trade discount + up to 10% cash discount, the extra "
-            "cash discount for cash/advance payment). Only if this business is a "
-            "distributor or wholesaler, never to supermarkets, retail or any other category. No other "
-            "margin, discount, offer or price, never say 100%, never claim no chicory for Ultra Blend."
+            "Instant Coffee) and offer the catalogue. Never offer samples. Direct buyer terms on retail jars and jar packs: "
+            "25% trade discount + 5% cash discount (no MOQ). Never quote a flat 30% discount or 'up to 30% off'. No other "
+            "margin, discount, offer or price, never say 100%, never claim no chicory for Ultra Blend (it is a rich agglomerated coffee that contains chicory)."
         ),
         "opening": (
             "Namaste, main Purity Beans ki AI assistant hoon. {city_q}{benefit}"
@@ -146,13 +143,13 @@ _DISTRIBUTOR_RE = __import__("re").compile(r"distribut|wholesal|stockist|super ?
 
 
 def is_distributor(segment: str | None) -> bool:
-    """14 Oct: the confirmed 30% margin applies to distributor/wholesaler leads only."""
+    """True when segment represents a distributor/wholesaler/stockist lead."""
     return bool(segment and _DISTRIBUTOR_RE.search(segment))
 
 
 def _benefit(segment: str | None) -> str:
     if is_distributor(segment):
-        return "Hum Purity Beans instant coffee range distributors ko 30% tak margin ke saath supply karte hain."
+        return "Hum Purity Beans instant coffee range distributors ko direct factory rates (25% trade + 5% cash discount) par supply karte hain."
     return "Hum Purity Beans instant coffee range supply karte hain."
 
 
@@ -187,6 +184,8 @@ def opening_text(variant_id: str | None, city: str | None = None,
 # rotation (they may not be re-enabled from .env); every selection returns
 # PINNED_OPENER. Rollback: /opt/purity-revenue-os/backups/fix-b-e4micro-*/rollback.sh
 PINNED_OPENER = "e4_micro"
+# 17 Nov 2026 (Hiten): the only opener on every AI call (Vrini).
+ALL_CALLS_OPENER = "e4_micro"
 REMOVED_VARIANTS = frozenset({"baseline", "e1_short", "question_first"})
 
 
@@ -223,8 +222,30 @@ def select_opener(*, lead_id: int | None, attempt: int, rows,
                   business_type: str | None, used_with_lead: list[str] | None = None,
                   approved: list[str] | None = None,
                   eps: float | None = None) -> dict[str, Any]:
-    # 4 Nov 2026: pinned - e4_micro on every dial, whatever is passed in.
-    approved = [PINNED_OPENER]
+    # 17 Nov 2026 22:24 IST (Hiten, call audit, via B-B OUTREACH): "All the
+    # calls should get vrini opener". The opener split / A-B is stopped: every
+    # selection returns ALL_CALLS_OPENER (e4_micro, the Vrini opener), whatever
+    # .env CALL_OPENER_* says and whatever was used with the lead before.
+    # Opener text is unchanged. Rollback:
+    # /opt/purity-revenue-os/backups/call-audit-opener-rotation-20261117-2228/rollback.sh
+    if ALL_CALLS_OPENER in OPENER_VARIANTS:
+        stats = variant_stats(rows, business_type)
+        return {
+            "opener_variant": ALL_CALLS_OPENER,
+            "script_variant": SCRIPT_VARIANT,
+            "instruction": OPENER_VARIANTS[ALL_CALLS_OPENER]["instruction"],
+            "opening": opening_text(ALL_CALLS_OPENER),
+            "mode": "all_calls_vrini_17nov",
+            "candidates": [ALL_CALLS_OPENER],
+            "stats": {ALL_CALLS_OPENER: stats.get(ALL_CALLS_OPENER, {"connected": 0, "wins": 0,
+                                                                  "attempts": 0, "wilson_lb": None})},
+            "threshold_connected": min_connected(),
+        }
+    # 13 Nov 2026 (Hiten): adaptation re-enabled. A pin is opt-in via
+    # CALL_OPENER_PINNED; otherwise the approved set is explored/exploited
+    # from measured results, per segment. (Unreachable since 17 Nov - see above.)
+    pinned = (_cfg("CALL_OPENER_PINNED", "") or "").strip()
+    approved = [pinned] if pinned in OPENER_VARIANTS else (approved or approved_variants())
     used = set(used_with_lead or [])
     cands = [v for v in approved if v not in used] or list(approved)
     stats = variant_stats(rows, business_type)
@@ -247,8 +268,8 @@ def select_opener(*, lead_id: int | None, attempt: int, rows,
     # primary opener is used on every dial, even with a lead that already heard
     # it (a no-answer or a hang-up inside the greeting must not fall back to
     # baseline). Rollback: set CALL_OPENER_PRIMARY_SHARE below 1.
-    if True:  # 4 Nov 2026: pinned, no bandit / control arm
-        choice, mode = PINNED_OPENER, "pinned_e4_micro_100"
+    if pinned and pinned in approved:
+        choice, mode = pinned, "pinned_env"
     elif primary and primary in approved and share >= 1.0:
         choice, mode = primary, "primary_arm_100"
     elif primary and primary in cands and len(cands) > 1:

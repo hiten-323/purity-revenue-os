@@ -1544,7 +1544,7 @@ def get_command_panel(db: Session = Depends(get_db)):
             "priority": "HIGH",
             "type": "SAMPLE",
             "title": f"Send sample — {l.company}",
-            "detail": f"Meeting done · Ready for tasting kit dispatch",
+            "detail": f"Meeting done · Ready to offer Variety Box starter pack (about Rs 860)",
             "value_inr": int(l.estimated_value or 0),
             "company": l.company,
             "phone": l.phone or "",
@@ -2038,7 +2038,7 @@ def get_b2b_actions(db: Session = Depends(get_db)):
             "CALL_LEAD": f"Qualify / Call {lead.company}",
             "FOLLOWUP_SAMPLE": f"Follow Up on Sample with {lead.company}",
             "SEND_PROPOSAL": f"Send/Negotiate Proposal for {lead.company}",
-            "DISPATCH_SAMPLE": f"Dispatch Sample Kit to {lead.company}",
+            "DISPATCH_SAMPLE": f"Offer Variety Box starter pack (about Rs 860) to {lead.company}",
             "REORDER_ALERT": f"Reorder Call for {lead.company}",
             # What a founder call committed to (phone_intelligence._COMMITMENT).
             # These were all rendered as "Action for <company>", so a buyer's
@@ -2186,7 +2186,7 @@ def get_founder_action_center(db: Session = Depends(get_db)):
             time_req = 0.25
         elif status_upper == "MEETING_COMPLETED":
             action_type = "SAMPLE"
-            action_title = f"Send Sample Kit to {l.company}"
+            action_title = f"Offer Variety Box starter pack (about Rs 860) to {l.company}"
             time_req = 0.083
         elif status_upper in ("SAMPLE_SENT", "DELIVERED", "FEEDBACK_PENDING"):
             action_type = "CALL"
@@ -3892,14 +3892,44 @@ def _relearn_patterns(db: Session) -> dict:
     ENGAGED = {"REPLIED", "MEETING_BOOKED", "MEETING_COMPLETED", "SAMPLE_SENT",
                "FEEDBACK_PENDING", "FEEDBACK_RECEIVED", "PROPOSAL_SENT", "NEGOTIATION"} | WON
 
-    # lead_id -> channels the founder actually used on it
+    from app.models.models import EmailDraft, OutboundWhatsApp, CallHistory
+
+    ENGAGED = {"REPLIED", "MEETING_BOOKED", "MEETING_COMPLETED", "SAMPLE_SENT",
+               "FEEDBACK_PENDING", "FEEDBACK_RECEIVED", "PROPOSAL_SENT", "NEGOTIATION",
+               "WHATSAPP_OPT_IN", "CATALOGUE_SENT", "INTERESTED"} | WON
+
+    # Comprehensive multi-channel touch registry: Founder actions + Email + WhatsApp + AI Calls
     touched: dict[int, set] = {}
     for e in db.query(WorkflowEvent).filter(WorkflowEvent.actor == "FOUNDER").all():
         if e.lead_id and e.event_type in _FOUNDER_MINUTES:
             touched.setdefault(e.lead_id, set()).add(e.channel or "unknown")
 
+    # Automated emails sent or interacted
+    try:
+        for ed in db.query(EmailDraft).filter(EmailDraft.status.in_(["SENT", "APPROVED", "DELIVERED", "REPLIED", "BOUNCED"])).all():
+            if ed.lead_id:
+                touched.setdefault(ed.lead_id, set()).add("email")
+    except Exception:
+        pass
+
+    # WhatsApp catalogue and outbound dispatches
+    try:
+        for wa in db.query(OutboundWhatsApp).filter(OutboundWhatsApp.status.in_(["SENT", "DELIVERED", "READ"])).all():
+            if wa.lead_id:
+                touched.setdefault(wa.lead_id, set()).add("whatsapp")
+    except Exception:
+        pass
+
+    # AI Calls that connected or completed
+    try:
+        for ch in db.query(CallHistory).filter(CallHistory.duration > 0).all():
+            if ch.lead_id:
+                touched.setdefault(ch.lead_id, set()).add("ai_call")
+    except Exception:
+        pass
+
     if not touched:
-        return {"patterns_written": 0, "touches": 0, "reason": "no founder actions recorded yet"}
+        return {"patterns_written": 0, "touches": 0, "reason": "no outreach touches recorded yet"}
 
     leads = {l.id: l for l in db.query(B2BLead).filter(B2BLead.id.in_(list(touched.keys()))).all()}
 
@@ -4563,7 +4593,7 @@ def mark_called(lead_id: int, db: Session = Depends(get_db)):
 
 _CONFIRMABLE_ACTIONS = {
     # action   -> (new lead status, event type, human label)
-    "sample":   ("SAMPLE_SENT",   "SAMPLE_DISPATCHED", "sample kit dispatched"),
+    "sample":   ("SAMPLE_SENT",   "SAMPLE_DISPATCHED", "starter pack offered"),
     "proposal": ("PROPOSAL_SENT", "PROPOSAL_SENT",     "proposal sent"),
     "meeting":  ("MEETING_COMPLETED", "MEETING_COMPLETED", "meeting completed"),
     "feedback": ("FEEDBACK_RECEIVED", "FEEDBACK_RECEIVED", "sample feedback received"),
@@ -6374,9 +6404,9 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I saw you had a chance to look at my earlier email — thank you.\n\n"
                 f"I wanted to follow up briefly. Purity Beans is actively expanding distribution in "
                 f"{lead.city or 'your region'} and I believe your network would be a strong fit.\n\n"
-                f"We offer distributors 30% margin (25% trade discount + 5% cash discount).\n\n"
+                f"We offer distributors 25% trade + 5% cash discount on retail jars and jar packs, no commission.\n\n"
                 f"Would 15 minutes this week work for a quick call?\n\n"
-                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
             )
         else:
             body = (
@@ -6384,11 +6414,11 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I wanted to make sure my earlier note didn't get buried — "
                 f"we're building our distributor network in {lead.city or 'your region'} and I'd love to connect.\n\n"
                 f"Quick summary:\n"
-                f"• Distributor margin: 30% (25% trade discount + 5% cash discount)\n"
+                f"• Direct terms: 25% trade + 5% cash discount on retail jars and jar packs, no commission\n"
                 f"• Arabica + Robusta, FSSAI compliant\n"
                 f"\n"
                 f"Could we have a 15-minute call this week?\n\n"
-                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
             )
     elif div == "horeca":
         subject = f"Re: Premium Coffee Supply — Quick Check-in | Purity Beans"
@@ -6398,7 +6428,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"I wanted to check if you had a chance to consider Purity Beans for {lead.company}.\n\n"
             f"We work with hotels, restaurants and cafes across India and would be glad to share our range and pricing.\n\n"
             f"Would that be useful?\n\n"
-            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     elif div == "corporate":
         subject = f"Re: Office Coffee Pantry Program — Quick Follow-up | Purity Beans"
@@ -6409,7 +6439,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"We can share pantry pricing for your team this week, with no paperwork or commitment.\n\n"
             f"If the team likes it, we can discuss a pilot subscription. If not, no pressure at all.\n\n"
             f"Would that work?\n\n"
-            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     elif div == "government":
         subject = f"Re: Purity Beans — Coffee Supply Enquiry Follow-up"
@@ -6419,7 +6449,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"Pure Pantry Provisions is FSSAI licensed and MSME registered, and has the capacity to fulfil "
             f"institutional requirements pan-India. We are happy to participate in any tender or RFQ process.\n\n"
             f"Please let us know if you require our company profile or product specifications.\n\n"
-            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     else:
         subject = f"Re: Purity Beans — Quick Follow-up"
@@ -6429,8 +6459,12 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"I wanted to check if you had any questions about Purity Beans premium coffee.\n\n"
             f"We are happy to share our catalogue and pricing, with no obligation.\n\n"
             f"Would that work for you?\n\n"
-            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
+
+    # 15 Nov 2026 8:50 PM IST (Hiten): direct factory rates line, once, near the offer.
+    from app.services.email_factory_line import add_factory_line
+    body = add_factory_line(body)
 
     # Append stall context note
     body += f"\n\nP.S. It has been {days_stalled} day{'s' if days_stalled != 1 else ''} since my first note — I promise I won't follow up more than twice."
@@ -6452,8 +6486,8 @@ _WA_HOOK = {
     # the email copy and the AI-call script all say 35-42%). The old WhatsApp copy
     # said 28-35%, so a distributor was quoted a different deal depending on which
     # channel reached them.
-    "distributor":  "Distributor margin 30% (25% trade discount + 5% cash discount)",
-    "wholesale":    "Wholesale margin 30% (25% trade discount + 5% cash discount)",
+    "distributor":  "Direct terms: 25% trade + 5% cash discount on retail jars and jar packs, no commission",
+    "wholesale":    "Direct terms: 25% trade + 5% cash discount on retail jars and jar packs, no commission",
     "retail":       "Shelf-ready glass-jar instant coffee",
     "grocery":      "Shelf-ready glass-jar instant coffee",
     "horeca":       "Premium instant coffee in glass jars",
@@ -6908,7 +6942,7 @@ _SEQUENCE_TERMINAL = {
 _CONVERSION_LADDER = {
     "REPLIED":           ("founder_call", 0, "They responded — qualify: need, volume, decision maker"),
     "MEETING_BOOKED":    ("founder_call", 0, "Run the booked meeting"),
-    "MEETING_COMPLETED": ("sample",       1, "Dispatch the free sample while interest is fresh"),
+    "MEETING_COMPLETED": ("sample",       1, "Offer the Variety Box starter pack (about Rs 860) while interest is fresh"),
     "SAMPLE_SENT":       ("whatsapp",     4, "Sample feedback — has the team tasted it?"),
     "FEEDBACK_RECEIVED": ("proposal",     1, "Send pricing / proposal"),
     "PROPOSAL_SENT":     ("whatsapp",     3, "Proposal follow-up"),
@@ -7277,7 +7311,7 @@ def one_click_execute(req: OneClickExecuteRequest, db: Session = Depends(get_db)
             # returns — marking SAMPLE_SENT/PROPOSAL_SENT now would record work
             # nobody did, the same defect the WhatsApp and AI-call paths had.
             # The real action is recorded by /b2b/leads/{id}/confirm-action.
-            what = ("Post the sample kit to the address on file"
+            what = ("Offer the Variety Box starter pack (about Rs 860) to the address on file"
                     if channel == "sample" else
                     "Send the proposal with pricing for the discussed volume")
             detail = {"action": channel, "instruction": what,
@@ -9158,7 +9192,7 @@ def approve_journey(req: ApproveJourneyRequest, background_tasks: BackgroundTask
                 lead_id=lead.id,
                 follow_up_type="nudge",
                 subject=f"Special B2B Partnership - Pure Pantry Provisions",
-                body=f"Hi {lead.contact_name or 'there'},\n\nWe would love to supply premium fresh coffee to {lead.company} in {lead.city}.\n\nBest,\nHiten Jain",
+                body=f"Hi {lead.contact_name or 'there'},\n\nWe would love to supply premium fresh coffee to {lead.company} in {lead.city}.\n\nDirect factory rates: 25% trade + 5% cash discount on Purity Beans jars and jar packs. No middleman, so more of the margin goes to you, our partner.\n\nBest,\nHiten Jain",
                 reason="Auto-created during journey approval",
                 status="DRAFT",
                 created_at=datetime.utcnow()

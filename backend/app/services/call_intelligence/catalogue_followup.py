@@ -14,6 +14,9 @@ Kill switch: CATALOGUE_FOLLOWUP_ENABLED=0. Leads in CATALOGUE_FOLLOWUP_SKIP_LEAD
 """
 from __future__ import annotations
 
+from app.services.email_factory_line import FACTORY_RATES_LINE
+from app.services.utm import apply_utm_campaign_to_text
+
 import logging
 import os
 import re
@@ -75,14 +78,16 @@ def _catalogue_line() -> str:
 
 
 def _body(company: str) -> str:
-    return (f"Namaste,\n\nThank you for speaking with us about Purity Beans. As requested, "
+    body = (f"Namaste,\n\nThank you for speaking with us about Purity Beans. As requested, "
             f"here are the details for {company}.\n\n"
             "Purity Beans is India's Cleanest Instant Coffee, packed in glass jars.\n\n"
+            f"{FACTORY_RATES_LINE}\n\n"
             f"{_catalogue_line()}\n\n"
-            "Our 4-blend Variety Box (Rs 877) or Gourmet Duo Mini (Rs 570) can be ordered directly here: "
+            "Our 4-blend Variety Box starter pack (about Rs 860, 15% off Rs 1,012) or Gourmet Duo Mini (Rs 588) can be ordered directly here: "
             "https://www.p3online.in/products/variety-box\n\n"
             "Reply with your preferred quantity and we will share rate details, "
-            "or tell us a good time to call.\n\nRegards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495")
+            "or tell us a good time to call.\n\nRegards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323")
+    return apply_utm_campaign_to_text(body)
 
 
 def on_catalogue_outcome(db, lead, *, summary=None, transcript=None, details=None) -> dict:
@@ -141,8 +146,8 @@ def materialize_due_followups(db, now: datetime | None = None) -> int:
         db.add(EmailDraft(lead_id=rem.lead_id, follow_up_type=TYPE_FOLLOWUP, recipient=sent.recipient,
                           subject="Re: " + (sent.subject or "Purity Beans catalogue"),
                           body=("Namaste,\n\nJust following up on the Purity Beans catalogue we sent. "
-                                "Would you like us to share rate details?\n\n"
-                                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"),
+                                f"{FACTORY_RATES_LINE} Would you like us to share rate details?\n\n"
+                                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"),
                           status="DRAFT", campaign="catalogue_request",
                           reason="2-day no-reply follow-up to catalogue email", created_at=now,
                           draft_created_at=now))

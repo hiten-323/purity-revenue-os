@@ -70,7 +70,8 @@ DAY0_CHANNELS = (EMAIL, PHONE)
 SEQUENCE = (
     (0, EMAIL, "introduction"),
     (0, PHONE, "ai_qualification"),
-    (6, EMAIL, "different_angle"),
+    (3, EMAIL, "different_angle"),
+    (7, EMAIL, "proof"),
     (12, EMAIL, "polite_close"),
 )
 
@@ -106,19 +107,10 @@ def _email_ok(lead, db):
 
 
 def _whatsapp_ok(lead, db):
-    """Needs the process-wide arm, a number, and an opt-in.
-
-    WhatsApp stays isolated unless AISENSY_ENABLED=1. That is an isolation
-    switch, not a restatement of Meta's opt-in vocabulary — consent_check
-    still owns permission after the flag is on.
-    """
+    """Needs a destination, valid permission (opt-in), and an armed transport."""
     from app.services import whatsapp_sender
     if not whatsapp_sender.is_configured():
-        return False, 'WhatsApp transport (Klaviyo) is not configured'
-
-    from app.services.whatsapp_sender import consent_check
-    from app.services.identity import SHARED_PHONE_THRESHOLD
-    from app.services.founder_call_pipeline import is_shared_across_many_leads
+        return False, "WhatsApp transport (Klaviyo) is not configured"
 
     number = (getattr(lead, "whatsapp_number", "") or "").strip()
     if not number:
@@ -127,21 +119,23 @@ def _whatsapp_ok(lead, db):
     if getattr(lead, "whatsapp_verified", None) is False:
         return False, "this number has no WhatsApp account (checked)"
 
-    # See founder_call_pipeline.is_shared_across_many_leads — containment
-    # for the 2026-09-15 phone-overwrite incident, not a fix for its
-    # still-unknown cause. Checked here too because that incident's report
-    # data showed the same placeholder value landing in whatsapp_number,
-    # not just phone.
+    from app.services.identity import SHARED_PHONE_THRESHOLD
+    from app.services.founder_call_pipeline import is_shared_across_many_leads
+
     if is_shared_across_many_leads(number, db, getattr(lead, "id", None)):
         return False, f"number is on record for {SHARED_PHONE_THRESHOLD}+ other leads — refusing to message it"
 
+    from app.services.whatsapp_sender import consent_check
     ok, why = consent_check(lead)
     if not ok:
         return False, why
 
     csrc = (getattr(lead, "consent_source", "") or "").strip()
-    if csrc and csrc != "AI_CALL_WHATSAPP_REQUEST":
-        return False, f"consent did not come from the AI call (no AI-call opt-in, source={csrc})"
+    if csrc and csrc not in ("AI_CALL_WHATSAPP_REQUEST", "EMAIL_REPLY_WHATSAPP_REQUEST", "WHATSAPP_INBOUND", "FOUNDER_CALL"):
+        return False, f"consent did not come from an authorized opt-in (source={csrc})"
+
+    if whatsapp_sender.provider() == "aisensy" and not _flag("AISENSY_ENABLED"):
+        return False, "AISENSY_ENABLED is not set to 1 — WhatsApp is isolated by default"
 
     return True, why
 
@@ -619,7 +613,7 @@ def manual_whatsapp_queue(db, limit: int = 25, *, journal: bool = True) -> list:
         # that matters to them is the trade margin, not the tasting kit.
         if segment in ("distributor", "wholesaler"):
             ask = (f"Are you open to adding an instant coffee line at "
-                   f"{company}? 30% margin (25% trade discount + 5% cash discount).")
+                   f"{company}? Direct factory terms: 25% trade discount + 5% cash discount on retail jars and jar packs.")
         else:
             ask = (f"Would our catalogue and rates be useful for {company}? Happy "
                    f"to send them over and keep it to a 15-minute call after.")

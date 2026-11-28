@@ -54,7 +54,7 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         value_proposition="Freshly freeze-dried pure coffee granules delivered directly with COD & free shipping.",
         recommended_sku_types=["PB-GOURMET-DUO-50", "PB-VARIETY-4x50", "PB-PCA-100", "PB-PST-100"],
         qualification_priority="HIGH",
-        starter_offer="Gourmet Duo Mini (₹570) or Variety Box (₹877)"
+        starter_offer="Gourmet Duo Mini (₹588) or Variety Box starter pack (about ₹860)"
     ),
     SEGMENT_HORECA: SegmentProfile(
         code=SEGMENT_HORECA,
@@ -64,14 +64,14 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         value_proposition="Superior freeze-dried aroma and crema for premium beverage service without expensive espresso machine overhead.",
         recommended_sku_types=["PB-PST-100", "PB-PCA-100", "PB-VARIETY-4x50"],
         qualification_priority="HIGH",
-        starter_offer="Commercial Tasting Variety Box (₹877) or Gourmet Duo Mini"
+        starter_offer="Variety Box starter pack (about ₹860) or Gourmet Duo Mini"
     ),
     SEGMENT_DISTRIBUTOR: SegmentProfile(
         code=SEGMENT_DISTRIBUTOR,
         name="Distributor & Wholesaler",
         description="FMCG and beverage distribution partners seeking attractive margins and reliable supply.",
         primary_channels=["PHONE", "EMAIL"],
-        value_proposition="Direct factory supply with 30% margin structure (25% trade + 5% cash discount) and GST invoicing.",
+        value_proposition="Direct factory supply with 25% trade + 5% cash discount on retail jars and jar packs, GST Compliant.",
         recommended_sku_types=["MASTER_CARTON_PB-BLD-100", "MASTER_CARTON_PB-PST-100", "PB-VARIETY-4x50"],
         qualification_priority="HIGH",
         starter_offer="Wholesale Starter Carton with Distributor Margin"
@@ -91,7 +91,7 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         name="Corporate & Office Procurement",
         description="Admin, HR, and facility teams managing office pantry and executive coffee supplies.",
         primary_channels=["EMAIL", "PHONE"],
-        value_proposition="Premium office pantry coffee with 100% GST input tax credit and automated monthly replenishment.",
+        value_proposition="Premium office pantry coffee — GST Compliant with GST invoicing and automated monthly replenishment.",
         recommended_sku_types=["PB-BLD-100", "PB-PCA-100", "PB-GOURMET-DUO-100"],
         qualification_priority="HIGH",
         starter_offer="Office Pantry Trial Pack with GST Invoice"
@@ -101,10 +101,10 @@ SEGMENT_METADATA: Dict[str, SegmentProfile] = {
         name="Individual Online Consumer",
         description="Direct coffee enthusiasts seeking premium taste upgrades at home.",
         primary_channels=["EMAIL", "WHATSAPP_CONSENTED"],
-        value_proposition="100% pure freeze-dried coffee granules delivered to your door with COD.",
+        value_proposition="Freeze-dried pure coffee granules delivered to your door with COD.",
         recommended_sku_types=["PB-GOURMET-DUO-50", "PB-PCA-50", "PB-PST-50"],
         qualification_priority="MEDIUM",
-        starter_offer="Gourmet Duo Mini (₹570) with Cash on Delivery"
+        starter_offer="Gourmet Duo Mini (₹588) with Cash on Delivery"
     ),
     SEGMENT_COMPETITOR_SWITCH: SegmentProfile(
         code=SEGMENT_COMPETITOR_SWITCH,

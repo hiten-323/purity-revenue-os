@@ -28,13 +28,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 # Truthful, CALL_CONSTRAINTS-compatible handling notes. No prices, no promises.
 OBJECTION_PLAYBOOK = {
-    "PRICE": "They raised price before. Never quote a figure; explain we offer a starter carton of 12 glass jars at direct factory rates so businesses can start with low risk.",
-    "EXISTING_SUPPLIER": "They already have a supplier. Offer our 12-jar starter carton at direct factory rates as a backup brand to test customer response.",
+    # 16 Nov 2026 2:20 PM IST (Hiten): no carton / trial-order wording.
+    "PRICE": "They raised price before. Never quote a figure; explain we supply at direct factory rates (25% trade discount + 5% cash discount on retail jars and jar packs, no MOQ). Never state a carton size, jar count or minimum order.",
+    "EXISTING_SUPPLIER": "They already have a supplier. Offer Purity Beans at direct factory rates as a backup brand. Never state a carton size, jar count or minimum order.",
     "NO_NEED": "They said they do not need it. Ask once whether staff or guests drink coffee; if not, close politely.",
     "TIMING": "They were busy last time. First ask if now is a good moment; offer a time of their choice.",
     "NOT_DECISION_MAKER": "Last time you reached someone who does not decide. Early on, ask who handles coffee purchase and when to reach them.",
     "TRUST_AI": "They questioned the AI call. Confirm you are an AI assistant for Purity Beans and offer a callback from the team.",
-    "MOQ": "They asked about quantities. Never commit a quantity; explain our starter carton is 12 glass jars at direct factory rates so businesses can test shelf movement.",
+    "MOQ": "They asked about quantities. Never commit a quantity: never state a carton size, jar count or minimum order. Say we supply at direct factory rates and the founder confirms order size.",
 }
 # 4 Nov 2026 (Hiten via B-B OUTREACH 08:08 IST): an opener only counts as
 # "used" with a lead when the lead actually engaged with it. No answer, or a
@@ -87,6 +88,7 @@ def build_call_brief(db, lead, *, now: datetime | None = None,
         "connected": r.connected, "opener_variant": r.opener_variant or "baseline",
         "objections": r.objections or [], "drop_off_stage": r.drop_off_stage,
         "summary": (r.summary or "")[:160], "confidence": r.confidence,
+        "lessons": r.lessons or {},
     } for r in prior]
 
     for r in prior:
@@ -143,6 +145,33 @@ def build_call_brief(db, lead, *, now: datetime | None = None,
         lines.append(h["how"])
     if cb_text:
         lines.append(f"They asked to be called: {cb_text[:60]}. Mention you are calling back as requested.")
+    # 13 Nov 2026: what this customer (or this segment) asked for on a previous
+    # call is the strongest thing the next call can lead with.
+    from app.services.call_intelligence.listening import SIGNAL_LABELS
+    prior_worked: list[str] = []
+    for r in prior:
+        for w in ((r.lessons or {}).get("worked") or []):
+            if w in SIGNAL_LABELS and w not in prior_worked:
+                prior_worked.append(w)
+    if prior_worked:
+        lines.append("They asked about "
+                     + ", ".join(SIGNAL_LABELS[w] for w in prior_worked[:3])
+                     + " last call — open with that.")
+    try:
+        from collections import Counter
+        seg_worked: Counter = Counter()
+        for r in (learn_rows or []):
+            if seg.get("business_type") and r.business_type != seg.get("business_type"):
+                continue
+            for w in ((r.lessons or {}).get("worked") or []):
+                if w in SIGNAL_LABELS:
+                    seg_worked[w] += 1
+        top = [w for w, n in seg_worked.most_common(3) if n >= 2]
+        if top and not prior_worked:
+            lines.append("In this segment, calls advance when the customer asks about "
+                         + ", ".join(SIGNAL_LABELS[w] for w in top) + ".")
+    except Exception:
+        pass
     if seg.get("actionable"):
         bits = []
         if seg.get("best_time_window"):

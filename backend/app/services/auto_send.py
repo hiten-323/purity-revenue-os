@@ -44,9 +44,10 @@ AUTO_STATUS = "AUTO_APPROVED"
 CANDIDATE_STATUSES = ("DRAFT", "PENDING", "EDITED")
 LIVE_APPROVED = ("FOUNDER_APPROVED", "APPROVED", "QUEUED", "SENDING", AUTO_STATUS)
 ALWAYS_HELD = {1245}          # do_not_call, blocked (Hiten)
-# 14 Nov 2026: the mandated control is 09:30-18:30 IST Mon-Sat; the window
-# used to run to 19:00, which is more permissive than the control.
-START, END = dtime(9, 30), dtime(18, 30)
+# 14 Nov 2026, 18:37 IST (Hiten): the auto-send window ends at 19:00 IST.
+# It had been tightened to 18:30 earlier that day (commit a079587); Hiten
+# confirmed 7 PM is the intended end. 09:30-19:00 IST Mon-Sat.
+START, END = dtime(9, 30), dtime(19, 0)
 
 
 def _on(name, default="0") -> bool:
@@ -197,8 +198,12 @@ def room(db) -> int:
     from app.services import human_pace
     if not human_pace.email_sending_enabled()[0]:
         return 0  # 3 Nov: EMAIL_SENDING_ENABLED off -> approve nothing
-    cap = human_pace.effective_daily_cap()  # 4 Nov: hard max 15, DB-backed count
-    return max(0, cap - human_pace.daily_count() - outstanding(db))
+    # 16 Nov 2026 (Hiten 9:13/9:14 PM IST): server approvals use the DOMESTIC lane
+    # (20, or lower via EMAIL_DAILY_CAP) inside the 30/day total; live reservations count.
+    res = human_pace.reserved_counts()
+    dom_left = human_pace.domestic_cap() - human_pace.domestic_count() - res["DOMESTIC"]
+    tot_left = human_pace.EMAIL_DAILY_HARD_MAX - human_pace.daily_count() - res["DOMESTIC"] - res["EXPORT"]
+    return max(0, min(dom_left, tot_left) - outstanding(db))
 
 
 def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None) -> dict:
@@ -207,8 +212,15 @@ def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None)
     rep = {"window_open": in_window(now), "room": room(db), "approved": [], "would_approve": [],
            "held_markers": [], "blocked_content": [], "blocked_lead": [], "skipped_dup_lead": 0,
            "skipped_dup_address": 0}
-    drafts = (db.query(EmailDraft).filter(EmailDraft.status.in_(CANDIDATE_STATUSES))
-              .order_by(EmailDraft.created_at.asc(), EmailDraft.id.asc()).all())
+    from app.services.ai_call_cycle import BUYING_INTENT_CASE
+    from app.services.lead_ordering import ring_category_small_order_clauses
+    # Ordering: ring > category > new/small, then buying intent & draft age
+    drafts = (db.query(EmailDraft)
+              .outerjoin(B2BLead, EmailDraft.lead_id == B2BLead.id)
+              .filter(EmailDraft.status.in_(CANDIDATE_STATUSES))
+              .order_by(*ring_category_small_order_clauses(now_utc=now),
+                        BUYING_INTENT_CASE.asc(),
+                        EmailDraft.created_at.asc(), EmailDraft.id.asc()).all())
     seen = set()
     # 14 Nov 2026: dedupe by RECIPIENT ADDRESS, not just by lead. 26 leads shared
     # hello@more.in and each got its own draft, so the same inbox could be
@@ -254,6 +266,16 @@ def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None)
         ok, why = lead_check(db, lead, d.recipient or "")
         if not ok:
             rep["blocked_lead"].append((d.id, why)); continue
+        # 23 Nov 2026: HoReCa automatic emails go out ONLY on Wednesday.
+        # Replies to warm leads still go out on any day.
+        from app.services.festive_priority import is_category_match
+        is_horeca = is_category_match(lead, "horeca")
+        is_warm = (getattr(d, "follow_up_type", "") in ("warm_reply", "warm_followup")
+                   or (getattr(lead, "status", "") or "").upper() in ("REPLIED", "WARM", "HOT"))
+        now_ist = (now or datetime.now(IST)).astimezone(IST)
+        if is_horeca and not is_warm and now_ist.weekday() != 2:
+            rep["blocked_lead"].append((d.id, "HoReCa automatic emails go out only on Wednesday"))
+            continue
         seen.add(d.lead_id)
         if addr:
             seen_addr.add(addr)
@@ -293,11 +315,14 @@ def send_time_check(db, lead, draft) -> tuple[bool, str]:
 
 # ------------------------------------------------------------------ whatsapp
 def wa_templates() -> set:
-    return {t.strip() for t in (os.getenv("WA_AUTO_TEMPLATES", "pb_b2b_fullrange_hinglish") or "").split(",")
+    base = {t.strip() for t in (os.getenv("WA_AUTO_TEMPLATES", "pb_b2b_fullrange_hinglish") or "").split(",")
             if t.strip()}
+    # 14 Nov 2026: the office template joins only once Meta-approved AND routed in the flow.
+    from app.services.wa_template_router import with_office
+    return with_office(base)
 
 
-def evaluate_whatsapp(db, dry_run: bool = True) -> dict:
+def evaluate_whatsapp(db, dry_run: bool = True, only_source: str | None = None) -> dict:
     """Auto-approve PENDING WhatsApp drafts that are the FIRST message to a
     call-consented lead and use a Meta-approved template. Nudges stay with Hiten.
     The pacer tick (cron) still sends at most one per tick with 3-12 min gaps."""
@@ -308,6 +333,10 @@ def evaluate_whatsapp(db, dry_run: bool = True) -> dict:
     for did, v in whatsapp_drafts.all_drafts().items():
         if v.get("status") != "PENDING":
             continue
+        if only_source and (v.get("params") or {}).get("source") != only_source:
+            continue
+        if not dry_run and not in_window():
+            rep["blocked"].append((did, "outside 09:30-19:00 IST Mon-Sat")); continue
         lead = db.query(B2BLead).filter(B2BLead.id == v.get("lead_id")).first()
         params = v.get("params") or {}
         ftype = params.get("followup_type") or "first"

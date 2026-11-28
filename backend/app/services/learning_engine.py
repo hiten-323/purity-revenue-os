@@ -123,7 +123,7 @@ class LearningEngine:
         recommendations = []
         if total_conversions == 0:
             recommendations.append(
-                "Immediate focus: Prioritize outreach to the 46 Priority A (80-100 score) leads with Gourmet Duo Mini (₹570) COD offer."
+                "Immediate focus: Prioritize outreach to the 46 Priority A (80-100 score) leads with Gourmet Duo Mini (₹588) COD offer."
             )
         if objections["Price / Cost"] > 0:
             recommendations.append(

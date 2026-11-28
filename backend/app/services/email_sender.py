@@ -22,6 +22,7 @@ except Exception as _e:
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr, getaddresses
+from app.services.utm import apply_utm_campaign_to_text
 from dataclasses import dataclass
 from datetime import datetime
 from sqlalchemy.orm import Session
@@ -281,6 +282,20 @@ def domain_is_deliverable(email_addr: str, timeout: float = 5.0) -> bool:
 
 
 def send_email(email: OutreachEmail) -> OutreachEmail:
+    """16 Nov 2026 (Hiten: total 30, domestic 20 / export 10, atomic check+log): the daily-cap
+    check inside _send_email_impl RESERVES a domestic slot in the shared ledger; it is released
+    here after every attempt (a sent email is already counted by record_daily_sent)."""
+    try:
+        return _send_email_impl(email)
+    finally:
+        try:
+            from app.services import human_pace as _hpr
+            _hpr.release_server_slot()
+        except Exception:
+            pass
+
+
+def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
     # Read identity at dispatch time so a long-running worker cannot retain a
     # stale/blank From identity after environment configuration changes.
     sender_email = (os.getenv("SENDER_EMAIL") or SENDER_EMAIL or "").strip()
@@ -354,7 +369,9 @@ def send_email(email: OutreachEmail) -> OutreachEmail:
             if not ((_n.hour, _n.minute) >= (9, 30) and (_n.hour, _n.minute) < (19, 0)):
                 return _gate_failure(email, "outside email hours (09:30-19:00 IST Mon-Sat)")
             from app.services import human_pace as _hpd
-            _cap_ok, _cap_why = _hpd.daily_cap_ok()
+            # 16 Nov 2026: reserve (atomic check) instead of a bare check, so a box
+            # sender cannot take the same last slot between this check and the send.
+            _cap_ok, _cap_why = _hpd.reserve_server_slot()
             if not _cap_ok:
                 return _gate_failure(email, _cap_why)
         except Exception as _exc:
@@ -618,6 +635,16 @@ def send_email(email: OutreachEmail) -> OutreachEmail:
                 else email.body_html + OPT_OUT_HTML
             )
 
+    # 15 Nov 2026 (Hiten, 20:11 IST: keep the business number in outreach): the
+    # 14 Nov swap is reverted. An older draft that still carries the founder's
+    # personal number in place of the business number is corrected here, the
+    # one place every send passes through. Founder self/preview sends are exempt.
+    from app.services.business_contact import scrub_old_number
+    if not _is_self:
+        email.body_text = scrub_old_number(email.body_text or "")
+        if email.body_html:
+            email.body_html = scrub_old_number(email.body_html)
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = email.subject
     from_header = formataddr((sender_name, sender_email))
@@ -631,8 +658,10 @@ def send_email(email: OutreachEmail) -> OutreachEmail:
     if not _is_self:
         msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=unsubscribe>"
 
-    msg.attach(MIMEText(email.body_text, "plain", "utf-8"))
-    msg.attach(MIMEText(email.body_html or _text_to_html(email.body_text), "html", "utf-8"))
+    _body_text = apply_utm_campaign_to_text(email.body_text)
+    _body_html = apply_utm_campaign_to_text(email.body_html or _text_to_html(_body_text))
+    msg.attach(MIMEText(_body_text, "plain", "utf-8"))
+    msg.attach(MIMEText(_body_html, "html", "utf-8"))
 
     if not _is_self:
         try:
@@ -756,7 +785,7 @@ def build_outreach_email(
     # Use catalogue_url() from the catalogue-fulfilment path instead.
 
     # 23 Oct 2026: founder-mandated signature on ALL outreach emails.
-    _FOUNDER_SIG = "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+    _FOUNDER_SIG = "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
     if "Business phone: +91 90849 58495" in (body or ""):
         body_text = body
     else:
@@ -774,6 +803,7 @@ def build_outreach_email(
     if lead_id:
         pixel_html = f'<img src="{api_base}/api/v1/b2b/track/open/{lead_id}" width="1" height="1" style="display:none" alt="" />'
 
+    body_text = apply_utm_campaign_to_text(body_text)
     html_body = _text_to_html(body_text) + pixel_html
 
     return OutreachEmail(
@@ -835,13 +865,13 @@ _SEGMENT_FOCUS = {
     ),
     "distributor": (
         "For distribution partnerships we offer:\n"
-        "• Trade margin of 30% (25% trade discount + 5% cash discount)\n"
+        "• Direct factory terms: 25% trade discount + 5% cash discount on retail jars and jar packs\n"
         "• Exclusive regional territory (selective)\n"
         "• Fast-moving freeze-dried SKUs with strong shelf rotation"
     ),
     "wholesale":   (
         "For wholesale partnerships we offer:\n"
-        "• Trade margin of 30% (25% trade discount + 5% cash discount)\n"
+        "• Direct factory terms: 25% trade discount + 5% cash discount on retail jars and jar packs\n"
         "• Bulk pack formats for retailer redistribution\n"
         "• Consistent supply with PAN India logistics"
     ),
@@ -849,7 +879,7 @@ _SEGMENT_FOCUS = {
         "For retail supply we offer:\n"
         "• Clean-label premium positioning\n"
         "• Display-ready packaging\n"
-        "• 30% margin (25% trade discount + 5% cash discount) and replenishment support"
+        "• 25% trade discount + 5% cash discount on retail jars and jar packs and replenishment support"
     ),
     "government":  (
         "For institutional supply we offer:\n"
@@ -875,10 +905,14 @@ def _greeting_for(lead: B2BLead) -> str:
     """
     div = (lead.division or "corporate").lower()
     if div == "government":
-        return "Dear Procurement Team,"
-    name = (lead.contact_name or "").strip()
-    first_name = name.split()[0] if name else ""
-    return f"Dear {first_name}," if first_name else "Dear Sir/Madam,"
+        named = "Dear Procurement Team,"
+    else:
+        name = (lead.contact_name or "").strip()
+        first_name = name.split()[0] if name else ""
+        named = f"Dear {first_name}," if first_name else "Dear Sir/Madam,"
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import outreach_greeting
+    return outreach_greeting(getattr(lead, "email", "") or "", getattr(lead, "company", "") or "", named)
 
 
 def _closing_for(lead: B2BLead) -> str:
@@ -923,7 +957,7 @@ def get_personalized_intro(lead: B2BLead) -> str:
 
 _CATEGORY_PROFILE: dict[str, dict] = {
     "distributor": {
-        "subject": "Distribution Partnership — Purity Beans Premium Coffee",
+        "subject": "Direct factory pricing on Purity Beans instant coffee",
         "why": "we're expanding our distribution network{loc} and are looking for established partners with experience in the instant coffee category.",
         "angle": "Why distributors partner with Purity Beans",
         "bullets": ["Healthy trade margins on fast-moving freeze-dried SKUs",
@@ -968,7 +1002,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
         "angle": "Why retailers stock Purity Beans",
         "bullets": ["Clean-label premium positioning with strong sell-through",
                     "Display-ready packaging with shelf appeal",
-                    "30% margin (25% trade discount + 5% cash discount) and replenishment support"],
+                    "25% trade discount + 5% cash discount on retail jars and jar packs and replenishment support"],
         "use_case": "shelf placement, promotions, and repeat consumer purchase",
         "next_step": "we can share the retail margin sheet",
     },
@@ -1079,6 +1113,19 @@ class NoPitchError(ValueError):
     to the generic intro for a caterer that has already been emailed. No draft is made."""
 
 
+# Range list for the legacy fallback body only (15 Nov 2026). "Pure" only for the
+# pure varieties; Ultra Blend is rich agglomerated coffee that contains chicory.
+_FALLBACK_RANGE_LINES = (
+    "\u2022 Purica (arabica, freeze-dried): pure coffee, no chicory",
+    "\u2022 Purista (robusta, freeze-dried): pure coffee, no chicory",
+    "\u2022 Bold (agglomerated): pure coffee, no chicory",
+    "\u2022 Prima (agglomerated): pure coffee, no chicory",
+    "\u2022 Gourmet Duo (Purista + Purica): pure coffee, no chicory",
+    "\u2022 Ultra Blend: 80% Arabica, 20% chicory",
+    "\u2022 Variety Box: an assortment from the range, it contains chicory",
+)
+
+
 def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
     """
     Every EmailDraft in the system is created through this one function, so it
@@ -1091,6 +1138,11 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
     Falls through to the legacy body only for a category the engine has no pitch
     for, which raises there rather than guessing.
     """
+    from app.services.email_greeting import has_usable_business_name
+    if not has_usable_business_name(getattr(lead, "company", "") or ""):
+        raise NoPitchError(
+            f"lead {getattr(lead, 'id', '?')}: no usable company name — will not draft until a real name is on file"
+        )
     try:
         from app.services.outreach_engine import build_draft, relationship
         from app.services.outreach_templates import SIGNATURE
@@ -1117,7 +1169,14 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
             sent = [e for e in ev if e.event_type == "EMAIL_SENT"]
             replied = any("REPLI" in (e.event_type or "") for e in ev)
             days = (datetime.utcnow() - max(e.occurred_at for e in sent)).days if sent else None
-            d = build_draft(lead, mem, len(sent), replied, days, SIGNATURE, rel=rel)
+            # 16 Nov 2026: in-thread replies answer the thread's actual subject.
+            _last_subj = ""
+            for _e in sorted(sent, key=lambda x: x.occurred_at or datetime.min):
+                _p = _e.payload if isinstance(_e.payload, dict) else {}
+                if _p.get("subject"):
+                    _last_subj = str(_p.get("subject"))
+            d = build_draft(lead, mem, len(sent), replied, days, SIGNATURE, rel=rel,
+                            last_subject=_last_subj or None)
             return d["subject"], d["body"]
         finally:
             db.close()
@@ -1137,7 +1196,11 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
             _prior = _caterer_prior_sends(lead)
             if _prior == 0:
                 from app.services.lead_quality import display_name as _dn
-                return _cat_intro(_dn(getattr(lead, "company", "") or ""), getattr(lead, "contact_name", "") or "")
+                _cs, _cb = _cat_intro(_dn(getattr(lead, "company", "") or ""), getattr(lead, "contact_name", "") or "",
+                                      email=getattr(lead, "email", "") or "")
+                # 16 Nov 2026 (Hiten 9:16 PM IST): domestic intro subject (caterers are domestic).
+                from app.services.outreach_engine import domestic_intro_subject as _dis
+                return _dis(lead, _cs), _cb
             raise NoPitchError(f"lead {getattr(lead, 'id', '?')}: caterer already emailed "
                                f"({_prior if _prior is not None else 'unknown'}); no generic fallback") from _e
 
@@ -1167,44 +1230,61 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
         company = (lead.company or "").strip()
     greeting = _greeting_for(lead)
     city_part = f" in {lead.city}" if lead.city else ""
+    from app.services.email_greeting import came_across_line
 
     is_verified = cat not in ("", "unknown", "needs_reclassification")
     
     if is_verified:
         if cat in ("distributor", "wholesale", "wholesaler"):
-            why_line = f"I came across {company}{city_part} while researching food distribution businesses in your region."
+            why_line = came_across_line(company, lead.city, "while researching food distribution businesses in your region.")
             prop_line = "We are exploring distribution opportunities for Purity Beans and wanted to see whether the range could be relevant to your network."
             cta = "Would you be open to reviewing our catalogue and distributor pricing?"
         elif cat in ("retail_kirana", "retail", "grocery_chain"):
-            why_line = f"I came across {company}{city_part} while researching retail stores in your region."
+            why_line = came_across_line(company, lead.city, "while researching retail stores in your region.")
             prop_line = "We are expanding retail availability of Purity Beans and wanted to explore whether the range could be relevant for your store."
             cta = "May I share our catalogue and retailer pricing?"
         elif cat in ("supermarket", "modern_trade"):
-            why_line = f"I came across {company}{city_part} while researching modern trade and supermarket outlets in your region."
+            why_line = came_across_line(company, lead.city, "while researching modern trade and supermarket outlets in your region.")
             prop_line = "We are expanding the retail presence of Purity Beans and would like to explore a potential listing with your stores."
             cta = "Would it be useful if I shared our product catalogue and trade terms?"
         elif cat in ("corporate_office", "office_pantry", "manufacturing", "facility_management", "hospital", "school", "college", "government", "institutional_buyer"):
-            why_line = f"I came across {company}{city_part} while researching organizations and workspace facility networks in your region."
+            why_line = came_across_line(company, lead.city, "while researching organizations and workspace facility networks in your region.")
             prop_line = "We supply instant coffee for workplace and pantry requirements and wanted to understand whether this may be relevant to your organisation."
             cta = "May I share our institutional range for consideration?"
         elif cat in ("hotel", "restaurant", "cafe", "horeca"):
-            why_line = f"I came across {company}{city_part} while researching hospitality and F&B venues in your region."
+            why_line = came_across_line(company, lead.city, "while researching hospitality and F&B venues in your region.")
             prop_line = "We wanted to explore whether Purity Beans could be relevant to your instant coffee requirements."
             cta = "Would you be open to reviewing our range and trade pricing?"
         else:
-            why_line = f"I came across {company}{city_part} while researching businesses in your region."
+            why_line = came_across_line(company, lead.city, "while researching businesses in your region.")
             prop_line = "We are reaching out to explore potential opportunities to work with your organization."
             cta = "Would you be open to reviewing our catalogue and trade pricing?"
     else:
-        why_line = f"I came across {company}{city_part} while researching businesses in your region that may have a potential requirement for our instant coffee range."
+        why_line = came_across_line(company, lead.city, "while researching businesses in your region that may have a potential requirement for our instant coffee range.")
         prop_line = "We are reaching out to explore whether our instant coffee portfolio is relevant to your operations."
         cta = "Would you be open to reviewing our catalogue and trade pricing?"
 
     subject = f"Purity Beans instant coffee — {company}"
+    # 16 Nov 2026 (Hiten 9:16 PM IST): domestic intro subject; export leads keep the above.
+    from app.services.outreach_engine import domestic_intro_subject
+    subject = domestic_intro_subject(lead, subject)
 
-    from app.services.outreach_engine import margin_line, FULL_RANGE_LINES
+    from app.services.outreach_engine import margin_line
+    # 15 Nov 2026: outreach_engine has no FULL_RANGE_LINES, so this fallback
+    # crashed on import every time. Use the engine's list if it ever gains one,
+    # else the local list below. The main path (build_draft) is unchanged.
+    try:
+        from app.services.outreach_engine import FULL_RANGE_LINES
+    except ImportError:
+        FULL_RANGE_LINES = _FALLBACK_RANGE_LINES
     _ml = margin_line(cat)
-    _ml = f"{_ml}\n\n" if _ml else ""
+    # 28 Nov 2026: the factory line carries 25% trade + 5% cash on jars (no commission),
+    # so that offer is not repeated next to it.
+    # margin line for retail and distributors stays.
+    from app.services.email_factory_line import FACTORY_RATES_LINE as _FL
+    if _ml and "25% trade" not in _ml:
+        _ml = ""
+    _ml = f"{_ml}\n\n{_FL}\n\n" if _ml else f"{_FL}\n\n"
     _range = "\n".join(FULL_RANGE_LINES)
     body = f"""{greeting}
 
@@ -1215,15 +1295,15 @@ I hope you are doing well.
 {_ml}Purity Beans is the premium instant coffee range from Pure Pantry Provisions, with zero artificial flavors and no additives. The full range:
 {_range}
 
-We're FSSAI Licensed and MSME Registered, with reliable PAN-India supply.
+We're FSSAI Licensed, MSME Registered, GST Compliant, with reliable PAN-India supply.
 
 {cta}
 
 Regards,
 Hiten Jain
 Founder, Purity Beans | p3online.in
-WhatsApp: +91 90849 58495
-Business phone: +91 90849 58495"""
+Call +91 90849 58495
+WhatsApp +91 98555 93323"""
 
     return subject, body
 
@@ -1391,7 +1471,14 @@ def run_bulk_outreach(
     zoho_password = os.getenv("ZOHO_APP_PASSWORD", "")
     is_smtp_available = bool(zoho_password and zoho_password != "your_zoho_app_password_here" and zoho_password.strip() != "")
 
+    from app.services.email_greeting import has_usable_business_name
     for lead in leads:
+        if not has_usable_business_name(getattr(lead, "company", "") or ""):
+            report["failed_leads"].append({
+                "company": lead.company,
+                "error": "no usable company name — will not draft until a real name is on file",
+            })
+            continue
         if custom_body:
             if lead.contact_name:
                 body = custom_body.replace("Hi {contact_name},", f"Hi {lead.contact_name},").replace("{contact_name}", lead.contact_name)
@@ -1399,9 +1486,15 @@ def run_bulk_outreach(
                 body = custom_body.replace("Hi {contact_name},", "Hi,").replace("{contact_name}", "")
             body = body.replace("{company}", lead.company)
             subject = f"Premium Pantry Coffee Supply Proposal for {lead.company}"
+            # 16 Nov 2026 10:24 PM IST (Hiten, card t112s540): domestic intro subject; export keeps the above.
+            from app.services.outreach_engine import domestic_intro_subject as _dis_bulk
+            subject = _dis_bulk(lead, subject)
         else:
             subject, body = generate_b2b_pitch_email(lead)
-            
+        # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+        from app.services.email_greeting import apply_generic_inbox_greeting
+        body = apply_generic_inbox_greeting(lead.email, lead.company or "", body)
+
         email_obj = build_outreach_email(lead.email, lead.contact_name, lead.company, subject, body)
         
         sent_real = False

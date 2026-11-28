@@ -25,6 +25,7 @@ Business-initiated messages must use an approved template; AiSensy's campaign AP
 maps a campaign -> template. Inside the 24h window free-form text is allowed.
 """
 from __future__ import annotations
+from app.services.utm import apply_utm_campaign_to_text
 
 import os
 from dataclasses import dataclass
@@ -216,12 +217,13 @@ def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
     A successful response means PROVIDER_ACCEPTED only. Delivery and read must
     be established from webhooks, never inferred from the send call.
     """
+    message = apply_utm_campaign_to_text(message or "")
     allowed, reason = consent_check(lead)
     if not allowed:
         return WaResult(status="blocked", reason=reason)
     from app.services import business_hours
     if not business_hours.is_open():
-        return WaResult(status="blocked", reason="outside business hours (09:30-18:30 IST Mon-Sat) — WhatsApp dispatch blocked")
+        return WaResult(status="blocked", reason="outside business hours — WhatsApp dispatch blocked")
     if provider() == "klaviyo":
         return _send_via_klaviyo(lead, db, approved_draft_id, timeout)
     # AiSensy takes no idempotency key, so a repeat is refused before it can

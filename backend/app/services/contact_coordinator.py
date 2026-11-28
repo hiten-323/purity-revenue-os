@@ -4,7 +4,7 @@ Cross-Channel Contact Coordinator for Purity Revenue OS.
 Coordinates Voice, Email, and WhatsApp to operate concurrently without
 conflicts:
 - Lead-level concurrency locks (lead_locked_until) to prevent race conditions.
-- Contradictory offer prevention: synchronizes standard commercial pricing (25% trade + 5% cash = 30%).
+- Contradictory offer prevention: synchronizes standard commercial pricing (25% trade + 5% cash discount on retail jars and jar packs).
 - Post-Purchase Action Cancellation: immediately pauses outstanding sales tasks
   when a paid purchase is detected for that account.
 - Channel-Specific Independence: an email unsubscribe suppresses future emails
@@ -241,19 +241,19 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
 def get_commercial_checkout_link(sku: str = "variety-box") -> dict:
     """
     Returns verified customer-facing checkout details for immediate conversion.
-    Variety Box: ?877 (4 blends)
-    Gourmet Duo Mini: ?570 (Purista + Purica 50g)
+    Variety Box starter pack: about Rs 860 (15% off Rs 1,012) (4 blends)
+    Gourmet Duo Mini: Rs 588 (Purista + Purica 50g)
     """
     if sku == "gourmet-duo-mini":
         return {
             "title": "PURITY BEANS Gourmet Duo Mini (Purista 50g + Purica 50g)",
-            "price_inr": 570.0,
+            "price_inr": 588.0,
             "url": "https://www.p3online.in/products/gourmet-duo-mini",
             "compliance_note": "pure coffee, no chicory"
         }
     return {
         "title": "PURITY BEANS Variety Box (4x50g)",
-        "price_inr": 877.0,
+        "price_inr": 860.0,
         "url": "https://www.p3online.in/products/variety-box",
         "compliance_note": "commercial 4-blend box (Ultra Blend, Bold, Purista, Purica)"
     }

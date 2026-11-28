@@ -158,31 +158,31 @@ MACRO_OUTREACH_CATEGORIES = {
     "retail_chains": {
         "code": "retail_chains",
         "name": "Retail Chains & Supermarkets",
-        "pitch_focus": "Retail margins (25-30%), display-ready glass packaging, 100% pure coffee differentiator against chicory blends",
+        "pitch_focus": "25% trade + 5% cash discount on retail jars and jar packs, display-ready glass packaging, pure coffee SKUs (Purica, Purista, Bold, Prima)",
         "target_skus": ["bold", "purica", "purista"],
     },
     "corporates": {
         "code": "corporates",
         "name": "Corporate Offices & Enterprise Pantries",
-        "pitch_focus": "30-40% cost savings vs retail, high employee energy (zero chicory crash), direct subscription replenishment",
+        "pitch_focus": "Direct factory rates (25% trade + 5% cash discount on retail jars and jar packs), pure coffee SKUs (Purica, Purista, Bold, Prima), direct replenishment",
         "target_skus": ["bold"],
     },
     "gifting_companies": {
         "code": "gifting_companies",
         "name": "Corporate Gifting & Hamper Curators",
-        "pitch_focus": "Aesthetic food-grade glass jars, custom hamper packaging, clean-label 100% pure coffee story",
+        "pitch_focus": "Aesthetic food-grade glass jars, custom hamper packaging, clean-label pure coffee story (Purica, Purista, Bold, Prima)",
         "target_skus": ["purica", "bold"],
     },
     "coffee_ingredient_manufacturers": {
         "code": "coffee_ingredient_manufacturers",
         "name": "Ingredient Manufacturers (Bakeries, Breweries, Confectionery, Cosmetics)",
-        "pitch_focus": "100% Pure Coffee (zero chicory filler ensures unadulterated flavor/aroma), rapid 30s solubility, consistent roast profiles, bulk pricing",
+        "pitch_focus": "Pure Coffee SKUs (Purica, Purista, Bold, Prima — zero chicory filler), rapid 30s solubility, consistent roast profiles, bulk 1kg+ price on request",
         "target_skus": ["bold", "purista"],
     },
     "hospitality_institutional": {
         "code": "hospitality_institutional",
         "name": "HoReCa & Anywhere Else Coffee is Used (Hotels, Cafes, Restaurants, Institutions)",
-        "pitch_focus": "Cost per cup economics (₹4.20/cup vs counter serving at ₹20-50 = 78% margin), complimentary sample kits, reliable fresh batch supply",
+        "pitch_focus": "Cost per cup economics (pure coffee starts at approx Rs 3 a cup), Variety Box starter pack (about Rs 860), reliable supply",
         "target_skus": ["bold", "purista"],
     },
 }

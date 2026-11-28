@@ -7,7 +7,7 @@ Category-first, then city density / fit. Used by BOTH channels independently:
 
 Fast-cash festive encashment order:
   1 Gifting & Hampers (curators, corporate festive gifting, aesthetic glass jars)
-    & Distributors / Wholesalers / Stockists / Cash & Carry (25% TD + 5% CD = 30% margin)
+    & Distributors / Wholesalers / Stockists / Cash & Carry (25% trade + 5% cash on jars, no commission)
   2 Supermarkets / Supermarts / Hypermarkets / Modern Trade
   3 Banquets & Caterers (wedding & festive party season)
   4 Hotels & Hospitality
@@ -39,49 +39,60 @@ from zoneinfo import ZoneInfo
 
 # Lower = higher priority.
 FESTIVE_CATEGORY_RANK: dict[str, int] = {
-    # 1 Gifting & Hampers (Fastest festive cash-in) + Distributors / Wholesalers (30% margin)
-    "corporate_gifting": 1, "gifting": 1, "hamper": 1, "festive_gifting": 1,
-    "distributor": 1, "wholesaler": 1, "wholesale": 1, "stockist": 1,
-    "super_stockist": 1, "wholesaler_agglo": 1, "cash_and_carry": 1,
-    # 2 supermarkets / modern trade
-    "supermarket": 2, "supermart": 2, "hypermarket": 2, "modern_trade": 2,
-    "grocery_chain": 2, "retail_chain": 2,
-    # 3 banquets & caterers (wedding & party season)
-    "caterer": 3, "catering": 3, "catering_contractor": 3,
-    "event_catering": 3, "banquet": 3, "banquet_hall": 3,
-    # 4 hotels
-    "hotel": 4, "resort": 4, "guest_house": 4, "hotel_canteen": 4,
-    # 5 corporates / pantry
-    "corporate_office": 5, "corporate": 5, "office_pantry": 5,
-    "facility_management": 5, "institutional_buyer": 5, "manufacturing": 5,
-    # 6 cafes / restaurants
-    "cafe": 6, "restaurant": 6, "horeca": 6, "dhaba": 6,
-    # 7 kirana / general retail
-    "retail_kirana": 7, "kirana_store": 7, "grocery": 7, "retail": 7,
+    # 1 Institutions & Small New Businesses (27 Nov 2026, Hiten founder pivot: higher conversion, direct DMs, fast cash)
+    "institutional_buyer": 1, "education": 1, "college": 1, "school": 1, "university": 1,
+    "institute": 1, "academy": 1, "coaching": 1, "hospital": 1, "clinic": 1, "healthcare": 1,
+    "diagnostic": 1, "facility_management": 1, "office_pantry": 1,
+    "cafe": 1, "bakery": 1, "coffee_shop": 1, "restaurant": 1, "bistro": 1, "dhaba": 1,
+    "corporate_office": 1,
+    # 2 Gifting & Hampers
+    "corporate_gifting": 2, "gifting": 2, "hamper": 2, "festive_gifting": 2, "corporate": 2,
+    # 3 Banquets, Caterers & Hotels
+    "caterer": 3, "catering": 3, "catering_contractor": 3, "event_catering": 3, "banquet": 3, "banquet_hall": 3,
+    "hotel": 3, "resort": 3, "guest_house": 3, "hotel_canteen": 3, "horeca": 3,
+    # 4 Distributors & Wholesalers
+    "distributor": 4, "wholesaler": 4, "wholesale": 4, "stockist": 4, "super_stockist": 4,
+    "wholesaler_agglo": 4, "cash_and_carry": 4,
+    # 5 Supermarkets & Modern Trade
+    "supermarket": 5, "supermart": 5, "hypermarket": 5, "modern_trade": 5,
+    "grocery_chain": 5, "retail_chain": 5,
+    # 6 Kirana / General Retail
+    "retail_kirana": 6, "kirana_store": 6, "grocery": 6, "retail": 6,
 }
 
 FESTIVE_DEFAULT_RANK = 9
 
 # Daily Category Focus Mapping (Mon=0 to Sat=5, Asia/Kolkata):
 DAY_OF_WEEK_CATEGORY: dict[int, str] = {
-    0: "distributor",          # Monday
-    1: "retail_chains",        # Tuesday
-    2: "gifting",              # Wednesday
-    3: "horeca",               # Thursday
-    4: "exports_institutional",# Friday
-    5: "other_corporate",      # Saturday
+    0: "distributor",          # Monday: distributors
+    1: "retail_chains",        # Tuesday: supermarkets and kirana chains
+    2: "horeca",               # Wednesday: HoReCa and caterers
+    3: "gifting",              # Thursday: offices and corporate gifting
+    4: "exports_institutional",# Friday: export importers
+    5: "other_corporate",      # Saturday: follow-ups on the week's warm replies
 }
 
 CATEGORY_KEYWORDS: dict[str, set[str]] = {
+    "institutions": {
+        "institutional_buyer", "education", "college", "school", "university",
+        "institute", "academy", "coaching", "hospital", "clinic", "healthcare",
+        "facility_management", "office_pantry"
+    },
+    "small_business": {
+        "cafe", "bakery", "coffee_shop", "restaurant", "bistro", "dhaba",
+        "corporate_office"
+    },
     "gifting": {
-        "corporate_gifting", "gifting", "hamper", "festive_gifting", "gift"
+        "corporate_gifting", "gifting", "hamper", "festive_gifting", "gift",
+        "corporate_office", "corporate", "office_pantry"
     },
     "distributor": {
         "distributor", "wholesaler", "wholesale", "stockist", "super_stockist",
         "cash_and_carry", "wholesaler_agglo"
     },
     "retail_chains": {
-        "supermarket", "supermart", "hypermarket", "modern_trade", "grocery_chain", "retail_chain"
+        "supermarket", "supermart", "hypermarket", "modern_trade", "grocery_chain", "retail_chain",
+        "retail_kirana", "kirana_store", "grocery", "retail"
     },
     "horeca": {
         "hotel", "resort", "guest_house", "hotel_canteen", "caterer", "catering",
@@ -98,12 +109,12 @@ CATEGORY_KEYWORDS: dict[str, set[str]] = {
 }
 
 GIFTING_NAME_RE = re.compile(
-    r"(gifts?|gifting|hampers?|festive\s*gifts?|gift\s*gallery|gift\s*palace|gift\s*house|gift\s*centre)", re.I)
+    r"\b(gifts?|gifting|hampers?|festive\s*gifts?|gift\s*gallery|gift\s*palace|gift\s*house|gift\s*centre)\b", re.I)
 WHOLESALE_NAME_RE = re.compile(
-    r"(wholesale|wholesalers?|super\s*stockists?|stockists?|distributors?|"
-    r"distribution|cash\s*(?:&|and|n)\s*carry)", re.I)
+    r"\b(wholesale|wholesalers?|super\s*stockists?|stockists?|distributors?|"
+    r"distribution|cash\s*(?:&|and|n)\s*carry)\b", re.I)
 SUPERMARKET_NAME_RE = re.compile(
-    r"(super\s*markets?|hyper\s*markets?|super\s*marts?|mega\s*marts?|marts?)", re.I)
+    r"\b(super\s*markets?|hyper\s*markets?|super\s*marts?|mega\s*marts?|marts?)\b", re.I)
 
 
 def category_key(lead) -> str:
@@ -176,7 +187,7 @@ def is_category_match(lead, category_name: str) -> bool:
         return True
     if category_name == "retail_chains" and SUPERMARKET_NAME_RE.search(cname):
         return True
-    if category_name == "exports_institutional" and re.search(r"(exports?|exporters?|import)", cname, re.I):
+    if category_name == "exports_institutional" and re.search(r"\b(exports?|exporters?|import)\b", cname, re.I):
         return True
     return False
 

@@ -267,6 +267,20 @@ MAX_AI_CALL_ATTEMPTS_PER_LEAD = 3
 AI_CALL_ATTEMPT_WINDOW_DAYS = 30
 MAX_AI_COLD_CALLS_PER_LEAD = MAX_AI_CALL_ATTEMPTS_PER_LEAD
 MAX_AI_CALLS_PER_DAY = 10**9
+
+
+def calls_placed_today(db) -> int:
+    from app.models.models import CallHistory
+    since = datetime.utcnow() - timedelta(hours=24)
+    return (db.query(CallHistory)
+              .filter(CallHistory.call_date >= since,
+                      CallHistory.status.like("AI_%"))
+              .count())
+
+
+def daily_budget_remaining(db) -> int:
+    return max(0, MAX_AI_CALLS_PER_DAY - calls_placed_today(db))
+
 AI_CALL_RETRY_COOLDOWN_HOURS = 168                      # Standard no-answer retry: 7-day cooldown
 MAX_AGENT_RESPONSE_WORDS = 15
 VOICE_CONVERSATION_RULES = (
@@ -510,22 +524,19 @@ def opening_for(lead, opener_variant: str | None = None) -> str:
 # forbidden list is the same one the email copy has honoured for months: no
 # turnover, no ISO, no capacity, no past government supply, no client names.
 CALL_CONSTRAINTS = (
-    # 14 Oct (founder-approved): the ONE confirmed figure is a 30% margin for
-    # distributor / wholesaler / stockist leads. Everything else stays banned.
+    # 28 Nov 2026 (Hiten): direct terms are 25% trade + 5% cash on jars, no
+    # commission. Never quote the old flat 30% / 'up to 30% off'.
     "Never state a price, and never estimate one. The same applies to "
     "discounts, offers, minimum order quantities, credit terms, territory or "
     "exclusivity, delivery timelines and sales figures. If asked, say: "
     "\"I don't want to give you an incorrect figure. I'll have the team share "
     "the current commercial terms with you.\"",
-    # 21 Oct (founder-approved): margin lines per segment, nothing else.
-    "Margins: distributors, wholesalers and stockists - lead with up to 30% "
-    "(25% trade discount + 5% cash discount); only if they push back on margin "
-    "may you offer up to 35% maximum (25% trade discount + up to 10% cash "
-    "discount, framed as the extra cash discount for cash/advance payment); "
-    "Never above 35% (only if this business is a distributor or wholesaler, never to supermarkets, retail or any other category). Supermarkets, retail stores and grocery - say a 30% margin "
-    "(25% trade discount + 5% cash discount). Corporate buyers - say \"up to 30% off\". HoReCa (hotels, "
-    "restaurants, cafes, caterers) - say \"up to 30% off\". Never "
-    "any other figure; every other category never hears a margin figure.",
+    "Direct buyer terms (distributors, retailers, HoReCa, gifting, wholesale): "
+    "25% trade discount + 5% cash discount on retail jars and jar packs, no commission. "
+    "Commission partners who sell on our behalf: 20% trade + 5% cash + 10% commission "
+    "on invoice value, paid in the first week of the next month. "
+    "Bulk 1kg+ and custom blends: price on request. No MOQ; free shipping above Rs 399. "
+    "Never quote the old flat 30% discount or 'up to 30% off'.",
     "Never take an order or commit to a quantity.",
     "Only these claims are permitted: India's Cleanest Instant Coffee, "
     "pure coffee and no chicory (ONLY for Purica, Purista, Bold and Prima), "
@@ -534,12 +545,12 @@ CALL_CONSTRAINTS = (
     "Never say \"100%\". Say \"pure\" only for single-ingredient products, "
     "never for Ultra Blend.",
     "\"No chicory\" only for Purica, Purista, Bold and Prima. Ultra Blend is "
-    "70% coffee and 30% chicory - never call it chicory-free or pure.",
+    "80% Arabica, 20% chicory - never call it chicory-free or pure.",
     "Never claim turnover, ISO or any certification not listed above, "
     "manufacturing capacity, past government supply, or name any client.",
     "If you do not know something, say the team will confirm it. Do not guess.",
     "When asked where Purity Beans is based, located, or calling from, always say India and highlight PAN-India supply. Never say Abohar or name a specific town.",
-    "Starter carton: For retail, kirana, supermarkets and distributors, we offer a starter carton of 12 glass jars at direct factory rates (25% trade discount + 5% cash discount = 30% margin). For HoReCa, corporate, institutions and gifting, offer up to 30% off. No samples, free tastings or trial packs unless the lead asks first.",
+    "Starter pack: Offer the Variety Box starter pack (4x50g Ultra Blend, Bold, Purista, Purica) at 15% off its Rs 1,012 MRP (about Rs 860), or direct buyer terms (25% trade discount + 5% cash discount on retail jars and jar packs). Never call it a sample, and offer no samples or free tastings.",
 )
 
 # Topics a person should own. When the conversation reaches one, the agent
@@ -836,7 +847,7 @@ def parse_callback_datetime(val: Any, now: datetime | None = None) -> datetime |
     return None
 
 
-def is_explicit_callback(lead) -> bool:
+def is_explicit_callback(lead, now=None) -> bool:
     """True if the lead gave an EXACT requested callback date/time or is in a 5-min callback retry.
 
     Only a parseable date or datetime counts as "explicitly requested a
@@ -853,7 +864,7 @@ def is_explicit_callback(lead) -> bool:
     window = (getattr(lead, "founder_callback_window", "") or "").strip()
     if not window:
         return False
-    return parse_callback_datetime(window) is not None
+    return parse_callback_datetime(window, now=now) is not None
 
 
 # 3 Nov 2026 fix 2 (Hiten 11:49 IST): QUARANTINED (shared directory number) too.
@@ -1055,19 +1066,40 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
         if scheduled and now < scheduled:
             return False, ("retry_scheduled: earliest window is %sZ; pass it before another attempt"
                            % scheduled)
+        # 23 Nov 2026: CALLBACK_OVERRIDES_CATEGORY_DAY=False moves a requested
+        # callback to the category's next rotation day (default True: as asked).
+        from app.services import cold_retry_policy as _crp_cb
+        if not _crp_cb.callback_overrides_category_day():
+            _moved = _crp_cb.callback_due_utc(lead, now=now)
+            if _moved is not None and now < _moved:
+                return False, ("callback moved to category day: earliest %sZ "
+                               "(CALLBACK_OVERRIDES_CATEGORY_DAY off)" % _moved)
     else:
         if stage not in (ELIGIBLE, AI_NO_ANSWER):
             return False, ("already in the pipeline at %s; the AI cold call is "
                            "once per lead" % stage)
 
+        # 25 Nov 2026: Cooling window rule (3 AI attempts in 30 days) must skip over
+        # blocked leads so later eligible leads still get dialled. Checked before CRP.
+        recent_count, recent_latest = recent_ai_attempt_count(lead, now=now)
+        if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
+            return False, ("rolling retry cooling: %d AI attempts in %d days; "
+                           "next review after %s"
+                           % (recent_count, AI_CALL_ATTEMPT_WINDOW_DAYS,
+                              (recent_latest + timedelta(days=AI_CALL_ATTEMPT_WINDOW_DAYS)).isoformat()
+                              if recent_latest else "ledger recovery"))
+
+        from app.services import cold_retry_policy as _crp
+        _crp_governs = _crp.governs(lead, now)
+        if _crp_governs:
+            _crp_why = _crp.refusal(lead, now=now)
+            if _crp_why:
+                return False, _crp_why
+
         # First call (ELIGIBLE). A lead at ELIGIBLE has never been dispatched, so
         # a recorded last_call_date is an inconsistency, not permission to call
         # again; the old 14-day cooldown is superseded by the retry path below.
-        if stage == ELIGIBLE:
-            recent_count, recent_latest = recent_ai_attempt_count(lead, now=now)
-            if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
-                return False, ("rolling retry cooling: %d AI attempts in %d days; latest=%s"
-                               % (recent_count, AI_CALL_ATTEMPT_WINDOW_DAYS, recent_latest))
+        if stage == ELIGIBLE and not _crp_governs:
             if last_call:
                 return False, ("inconsistent state: still ELIGIBLE but last_call_date=%s "
                                "recorded — resolve the lead before dialling again"
@@ -1075,14 +1107,7 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
 
         # Retry (AI_NO_ANSWER). Bounded by the same attempt budget as a first
         # call, plus the cooldown, the scheduled window and the calendar-day rule.
-        if stage == AI_NO_ANSWER:
-            recent_count, recent_latest = recent_ai_attempt_count(lead, now=now)
-            if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
-                return False, ("rolling retry cooling: %d AI attempts in %d days; "
-                               "next review after %s"
-                               % (recent_count, AI_CALL_ATTEMPT_WINDOW_DAYS,
-                                  (recent_latest + timedelta(days=AI_CALL_ATTEMPT_WINDOW_DAYS)).isoformat()
-                                  if recent_latest else "ledger recovery"))
+        if stage == AI_NO_ANSWER and not _crp_governs:
             # Standard retry: 7-day cooldown + different calendar day + scheduled window
             if last_call and now < last_call + timedelta(hours=AI_CALL_RETRY_COOLDOWN_HOURS):
                 return False, ("retry cooldown_active: last call %s; earliest retry "
@@ -1108,6 +1133,9 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
             if last_call is None:
                 return False, ("inconsistent state: at AI_NO_ANSWER with no "
                                "last_call_date — resolve the lead before retrying")
+        if stage == AI_NO_ANSWER and _crp_governs and last_call is None:
+            return False, ("inconsistent state: at AI_NO_ANSWER with no "
+                           "last_call_date — resolve the lead before retrying")
 
     phone = (getattr(lead, "phone", "") or "").strip()
     if not phone:
@@ -1350,10 +1378,32 @@ def schedule_ai_retry(lead, db=None, *, now: datetime | None = None,
 
     if explicit_dt is not None:
         retry_at = explicit_dt.replace(tzinfo=None) if explicit_dt.tzinfo else explicit_dt
+        # 23 Nov 2026: CALLBACK_OVERRIDES_CATEGORY_DAY=False -> category's next day.
+        try:
+            from app.services import cold_retry_policy as _crp_cb
+            if not _crp_cb.callback_overrides_category_day():
+                retry_at = _crp_cb.move_to_category_day(lead, retry_at)
+        except Exception:  # noqa: BLE001 - keep the requested time
+            pass
         lead.ai_retry_after = retry_at
         decision("ai_call.retry_scheduled", "SCHEDULED",
                  f"explicit requested callback window at {retry_at.isoformat()}Z (exact requested time preserved)", lead=lead)
         return retry_at
+
+    # 23 Nov 2026: unreached cold leads retry on their category day, next free
+    # slot (cold_retry_policy); ai_retry_after records it for reports.
+    try:
+        from app.services import cold_retry_policy as _crp
+        if _crp.enabled() and _crp.is_unreached_retry(lead):
+            _nxt, _slot = _crp.next_attempt(lead, db, now=now)
+            if _nxt is not None:
+                retry_at = _crp.to_utc(_nxt)
+                lead.ai_retry_after = retry_at
+                decision("ai_call.retry_scheduled", "SCHEDULED",
+                         f"category-day retry {_slot} slot opens {retry_at.isoformat()}Z", lead=lead)
+                return retry_at
+    except Exception:  # noqa: BLE001 - fall back to the standard schedule
+        pass
 
     naive_last = getattr(lead, "last_call_date", None) or now
     last_local = _as_ist(naive_last)
@@ -1537,16 +1587,54 @@ def _event(lead, db, frm: str, to: str, note: str) -> None:
         pass
 
 
-def _call_whatsapp_destination(lead, supplied: str) -> tuple[str, str, str]:
+_DEVANAGARI_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _normalize_devanagari(text: str) -> str:
+    if not text:
+        return ""
+    return str(text).translate(_DEVANAGARI_MAP)
+
+
+def _extract_mobile_from_text(text: str) -> str:
+    if not text:
+        return ""
+    import re
+    norm = _normalize_devanagari(text)
+    # 1. Direct regex for 10-digit Indian mobile
+    matches = re.findall(r"(?:(?:\+?91|0)[-\s]?)?([6-9]\d{9})", norm)
+    if matches:
+        return matches[-1]
+    # 2. Check individual lines
+    for line in reversed(norm.splitlines()):
+        line_clean = line.strip()
+        digits = re.sub(r"\D", "", line_clean)
+        if digits.startswith("91") and len(digits) == 12:
+            digits = digits[2:]
+        digits = digits.lstrip("0")
+        if len(digits) == 10 and digits[0] in "6789":
+            return digits
+    # 3. Check combined user turn digits
+    user_digits = ""
+    for line in norm.splitlines():
+        if line.strip().lower().startswith("user:"):
+            user_digits += re.sub(r"\D", "", line)
+    if len(user_digits) >= 10:
+        last10 = user_digits[-10:]
+        if last10[0] in "6789":
+            return last10
+    return ""
+
+
+def _call_whatsapp_destination(lead, supplied: str, transcript: str = "", summary: str = "") -> tuple[str, str, str]:
     """Which number a WhatsApp opt-in on this call actually covers.
 
     The agent asks "can I send it to this number, or would you prefer a
     different one?" and reports only a number they READ OUT; an empty value
-    means "this number", i.e. the one that was dialled — lead.phone. That is
-    deliberately not whatsapp_sender's destination order (whatsapp_number
-    first): a WhatsApp number scraped earlier is not the number they just
-    agreed to, and binding consent to it would message a destination nobody
-    on this call mentioned.
+    means "this number", i.e. the one that was dialled — lead.phone.
+    If the caller gave a different WhatsApp number during the call, or if
+    the number is stated in the transcript/summary (handling Devanagari digits),
+    that alternate number is extracted and used with EXPLICIT consent.
 
     Returns (destination, how, refusal). A non-empty refusal means no consent:
     a landline cannot receive WhatsApp, and a number that is not a
@@ -1556,21 +1644,42 @@ def _call_whatsapp_destination(lead, supplied: str) -> tuple[str, str, str]:
 
     from app.services import identity
 
+    dialled = (getattr(lead, "phone", "") or "").strip()
+    alt_num = None
+    how = "read out on the call"
+
     if (supplied or "").strip():
-        digits = re.sub(r"\D", "", supplied)
+        s_norm = _normalize_devanagari(supplied)
+        digits = re.sub(r"\D", "", s_norm)
         if digits.startswith("91") and len(digits) == 12:
             digits = digits[2:]
         digits = digits.lstrip("0")
         if not (len(digits) == 10 and digits[0] in "6789"):
             return "", "", (f"the number given on the call ({_mask_num(supplied)}) is not a valid "
                             f"Indian mobile — likely misheard; confirm it before messaging")
-        blocked = _wa_number_suppressed(digits)
-        if blocked:
-            return "", "", (f"the WhatsApp number given on the call ({_mask_num(digits)}) is "
-                            f"{blocked} — not recorded as consent")
-        return digits, "read out on the call", ""
+        alt_num = digits
+        how = "read out on the call"
 
-    dialled = (getattr(lead, "phone", "") or "").strip()
+    # 25 Nov 2026: If no valid mobile from supplied, check transcript and summary
+    if not alt_num and (transcript or summary):
+        extracted = _extract_mobile_from_text(summary) or _extract_mobile_from_text(transcript)
+        if extracted:
+            dialled_digits = re.sub(r"\D", "", dialled)
+            if dialled_digits.startswith("91") and len(dialled_digits) == 12:
+                dialled_digits = dialled_digits[2:]
+            dialled_digits = dialled_digits.lstrip("0")
+            if extracted != dialled_digits or "different" in (summary or "").lower() or "alag" in (transcript or "").lower() or "doosre" in (transcript or "").lower():
+                alt_num = extracted
+                how = "alternate number extracted from transcript"
+
+    if alt_num:
+        blocked = _wa_number_suppressed(alt_num)
+        if blocked:
+            return "", "", (f"the WhatsApp number given on the call ({_mask_num(alt_num)}) is "
+                            f"{blocked} — not recorded as consent")
+        formatted = f"+91{alt_num}" if (dialled and dialled.startswith("+")) else alt_num
+        return formatted, how, ""
+
     if not dialled:
         return "", "", "no dialled number on record to bind the opt-in to"
     if identity.is_landline(dialled):
@@ -1824,7 +1933,7 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
         # what "who said we could" has to be answerable with years later.
         from app.services import whatsapp_consent
 
-        destination, how, refusal = _call_whatsapp_destination(lead, whatsapp_number)
+        destination, how, refusal = _call_whatsapp_destination(lead, whatsapp_number, transcript=transcript, summary=summary)
         if refusal:
             # They asked for WhatsApp, but not on a number WhatsApp can reach.
             # Recorded as a fact for a person to follow up, never as consent.

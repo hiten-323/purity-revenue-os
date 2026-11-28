@@ -24,7 +24,7 @@ _log = logging.getLogger("product_fit_engine")
 PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     "PURICA": {
         "family": "Purica",
-        "description": "Freeze-Dried Full Arabica instant coffee granules. 100% pure coffee, zero chicory.",
+        "description": "Freeze-Dried Full Arabica instant coffee granules. Pure coffee, zero chicory.",
         "roast_profile": "Medium roast, caramel and chocolate notes, smooth finish, low acidity.",
         "coffee_type": "Arabica",
         "format": "Freeze-Dried Granules",
@@ -39,7 +39,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "PURISTA": {
         "family": "Purista",
-        "description": "Freeze-Dried Full Robusta instant coffee granules. 100% pure coffee, zero chicory.",
+        "description": "Freeze-Dried Full Robusta instant coffee granules. Pure coffee, zero chicory.",
         "roast_profile": "Dark roast, bold crema, intense aroma, high caffeine kick.",
         "coffee_type": "Robusta",
         "format": "Freeze-Dried Granules",
@@ -54,7 +54,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "BOLD": {
         "family": "Bold",
-        "description": "Agglomerated instant coffee. 100% pure coffee, zero chicory.",
+        "description": "Agglomerated instant coffee. Pure coffee, zero chicory.",
         "roast_profile": "Strong punch, dark roast, rich cup, economical pure coffee.",
         "coffee_type": "Robusta Blend",
         "format": "Agglomerated Granules",
@@ -69,7 +69,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "ULTRA_BLEND": {
         "family": "Ultra Blend",
-        "description": "Robusta instant coffee blended with roasted chicory. Agglomerated granules.",
+        "description": "80:20 Arabica-chicory blend. Agglomerated granules.",
         "roast_profile": "Traditional South Indian filter coffee style profile, heavy body with milk, cost-effective.",
         "coffee_type": "Coffee + Chicory Blend",
         "format": "Agglomerated Granules",
@@ -99,7 +99,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "GOURMET_DUO_MINI": {
         "family": "Gourmet Duo Mini",
-        "description": "Tasting Pack: Purista 50g + Purica 50g. 100% pure coffee, zero chicory. Free shipping.",
+        "description": "Purista 50g + Purica 50g. Pure coffee, zero chicory. Free shipping above Rs 399.",
         "roast_profile": "Complete pure coffee experience (Premium Arabica + Gourmet Robusta).",
         "coffee_type": "Arabica & Robusta Combo",
         "format": "Freeze-Dried Granules (2 x 50g Jars)",
@@ -107,7 +107,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": True,
         "in_stock": True,
         "variants": {
-            "combo_2x50g": {"sku": "PB-GOURMET-DUO-50", "mrp": 588, "price": 570, "weight_g": 100, "container": "Box of 2 Jars"}
+            "combo_2x50g": {"sku": "PB-GOURMET-DUO-50", "mrp": 588, "price": 588, "weight_g": 100, "container": "Box of 2 Jars"}
         },
         "url": "https://www.p3online.in/products/gourmet-duo-mini"
     },
@@ -121,13 +121,13 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": False,
         "in_stock": True,
         "variants": {
-            "combo_4x50g": {"sku": "PB-VARIETY-4x50", "mrp": 1012, "price": 877, "weight_g": 200, "container": "Box of 4 Jars"}
+            "combo_4x50g": {"sku": "PB-VARIETY-4x50", "mrp": 1012, "price": 860, "weight_g": 200, "container": "Box of 4 Jars"}
         },
         "url": "https://www.p3online.in/products/variety-box"
     },
     "GOURMET_DUO_FULL": {
         "family": "Gourmet Duo Full",
-        "description": "Full Pack: Purista 100g + Purica 100g. 100% pure coffee, zero chicory. Free shipping.",
+        "description": "Full Pack: Purista 100g + Purica 100g. Pure coffee, zero chicory. Free shipping above Rs 399.",
         "roast_profile": "Complete pure coffee experience (100g Arabica + 100g Robusta).",
         "coffee_type": "Arabica & Robusta Combo",
         "format": "Freeze-Dried Granules (2 x 100g Jars)",
@@ -198,7 +198,7 @@ class ProductFitEngine:
         elif "nescafe gold" in competitor:
             comp_note = "Nescafe Gold displacement: Purica provides freeze-dried pure Arabica with chocolate notes."
         elif "nescafe classic" in competitor:
-            comp_note = "Nescafe Classic displacement: Bold provides 100% pure agglomerated coffee without bitter bite."
+            comp_note = "Nescafe Classic displacement: Bold provides pure agglomerated coffee without bitter bite."
         elif "bru" in competitor or "sunrise" in competitor:
             comp_note = "Bru/Sunrise displacement: Ultra Blend matches traditional chicory-rich taste at competitive wholesale rates."
 
@@ -233,7 +233,7 @@ class ProductFitEngine:
             else:
                 primary_key = "BOLD"
                 variant = "50g"
-                rationale = "Value-oriented pure coffee requirement. Bold delivers 100% pure coffee at an accessible price point."
+                rationale = "Value-oriented pure coffee requirement. Bold delivers pure coffee at an accessible price point."
 
         # C2. Explicit Chicory / Filter Coffee requirement
         elif chicory_allowed is True or "chicory" in taste or "filter" in taste:
@@ -251,22 +251,22 @@ class ProductFitEngine:
         var_info = product_data["variants"][variant]
 
         # Starter pack recommendation logic:
-        # If chicory is explicitly disallowed, recommend Gourmet Duo Mini (₹570).
-        # Otherwise, recommend Variety Box (₹877) for 4-flavour testing.
+        # If chicory is explicitly disallowed, recommend Gourmet Duo Mini (₹588).
+        # Otherwise, recommend Variety Box starter pack (about ₹860) for 4-flavour tasting.
         if chicory_allowed is False:
             starter_key = "GOURMET_DUO_MINI"
             starter_sku = "PB-GOURMET-DUO-50"
             starter_name = "Gourmet Duo Mini (Purista 50g + Purica 50g)"
-            starter_price = 570.0
+            starter_price = 588.0
             starter_url = "https://www.p3online.in/products/gourmet-duo-mini"
-            disclosure = "100% Pure Coffee, Zero Chicory."
+            disclosure = "Pure Coffee, Zero Chicory."
         else:
             starter_key = "VARIETY_BOX"
             starter_sku = "PB-VARIETY-4x50"
             starter_name = "Variety Box (4 x 50g: Purica, Purista, Bold, Ultra Blend)"
-            starter_price = 877.0
+            starter_price = 860.0
             starter_url = "https://www.p3online.in/products/variety-box"
-            disclosure = "Ultra Blend component contains chicory. Purica, Purista, and Bold are 100% pure coffee."
+            disclosure = "Ultra Blend is 80:20 Arabica-chicory. Purica, Purista, Bold, and Prima are pure coffee."
 
         return ProductRecommendation(
             primary_sku=var_info["sku"],

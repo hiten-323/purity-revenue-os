@@ -187,19 +187,24 @@ def generate_email_preview(lead) -> dict:
     if division == "government":
         subject = f"Premium Instant Coffee Supply — {company}"
     elif division == "distributor":
-        subject = "Earn up to 30% Margin with a Fast-Growing Premium Coffee Brand"
+        subject = "Direct factory rates for distributors — Purity Beans"
     elif division in ("horeca", "hotel", "cafe", "restaurant"):
         subject = f"Specialty Coffee Supply for {company} — Purity Beans"
     elif division == "gifting":
         subject = f"Corporate Coffee Gift Sets — Purity Beans × {company}"
     else:
         subject = f"Pure Instant Coffee Supply — {company}"
+    # 16 Nov 2026 (Hiten 9:16 PM IST): domestic intro subject; export leads keep the above.
+    from app.services.outreach_engine import domestic_intro_subject
+    subject = domestic_intro_subject(lead, subject)
 
     greeting = f"Dear {name},"
     body = (
         f"{greeting}\n\nI am reaching out from Pure Pantry Provisions regarding "
-        f"Purity Beans for {company} in {city}.\n\nWould you like the catalogue?\n\n"
-        "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nWhatsApp: +91 90849 58495\nBusiness phone: +91 90849 58495"
+        f"Purity Beans for {company} in {city}.\n\n"
+        "Direct factory rates: 25% trade + 5% cash discount on Purity Beans jars and jar packs. No middleman, so more of the margin goes to you, our partner.\n\n"
+        f"Would you like the catalogue?\n\n"
+        "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
     )
     return {
         "to_name": name,
