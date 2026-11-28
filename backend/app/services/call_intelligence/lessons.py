@@ -42,11 +42,11 @@ def _cfg(key: str, default: str = "") -> str:
 
 
 def min_attempts() -> int:
-    return max(1, int(_cfg("CALL_LESSON_MIN_ATTEMPTS", "3")))
+    return max(1, int(_cfg("CALL_LESSON_MIN_ATTEMPTS", "10")))
 
 
 def min_connected() -> int:
-    return max(1, int(_cfg("CALL_LESSON_MIN_CONNECTED", "1")))
+    return max(1, int(_cfg("CALL_LESSON_MIN_CONNECTED", "5")))
 
 
 def _rate(wins: int, n: int, threshold: int) -> dict[str, Any]:

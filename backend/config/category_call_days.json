@@ -1,0 +1,80 @@
+{
+  "_doc": "Category-day cold calling (app/services/cold_retry_policy.py), Hiten 23 Nov 2026 IST. 'days': rotation group -> weekday (Mon..Fri). 'categories': b2b_leads category key (searched_category/division/segment) -> group; a key in no group, in two groups, or in 'held' is HELD (never cold-dialled) until assigned. 'overrides': {\"key\": \"Mon\"..\"Fri\" | \"hold\"}. 'unreachable_after': category days whose attempts all went unanswered before a number is marked unreachable (Hiten 5:31 PM: 2). 'callback_overrides_category_day': true = a callback the lead asked for is dialled at that time even off the category day; false = moved to the category's next day (env CALLBACK_OVERRIDES_CATEGORY_DAY beats this). Read at every check - no code edit or restart needed. Sat = follow-ups on warm replies, Sun = no calls.",
+  "_held_note": "facility_management / manufacturing / institutional_buyer sat in the old Friday 'exports_institutional' list but are not export importers; hospital / school / college / home_services are in no rotation group - all held until Hiten assigns a day.",
+  "days": {
+    "distributor": "Mon",
+    "retail_chains": "Tue",
+    "horeca": "Wed",
+    "offices_gifting": "Thu",
+    "exports": "Fri"
+  },
+  "categories": {
+    "distributor": [
+      "distributor",
+      "wholesaler",
+      "wholesale",
+      "stockist",
+      "super_stockist",
+      "cash_and_carry",
+      "wholesaler_agglo"
+    ],
+    "retail_chains": [
+      "supermarket",
+      "supermart",
+      "hypermarket",
+      "modern_trade",
+      "grocery_chain",
+      "retail_chain",
+      "retail_kirana",
+      "kirana_store",
+      "grocery",
+      "retail"
+    ],
+    "horeca": [
+      "hotel",
+      "resort",
+      "guest_house",
+      "hotel_canteen",
+      "restaurant",
+      "cafe",
+      "coffee_shop",
+      "bistro",
+      "bakery",
+      "dhaba",
+      "caterer",
+      "catering",
+      "catering_contractor",
+      "event_catering",
+      "banquet",
+      "banquet_hall",
+      "horeca"
+    ],
+    "offices_gifting": [
+      "corporate_gifting",
+      "gifting",
+      "hamper",
+      "festive_gifting",
+      "gift",
+      "corporate",
+      "corporate_office",
+      "office_pantry"
+    ],
+    "exports": [
+      "export",
+      "exporter",
+      "exporters",
+      "export_importer",
+      "importer"
+    ]
+  },
+  "held": [
+    "facility_management",
+    "manufacturing",
+    "institutional_buyer",
+    "hospital"
+  ],
+  "overrides": {},
+  "unreachable_count_mode": "category_days",
+  "unreachable_after": 2,
+  "callback_overrides_category_day": true
+}

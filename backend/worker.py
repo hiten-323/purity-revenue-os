@@ -138,6 +138,10 @@ if __name__ == "__main__":
             else:
                 scrapling_note = "disabled"
 
+            # DISABLED 27 Nov 2026 (Vrini, approved by Hiten): the daily B2B portal harvester was a stub that
+            # inserted hard-coded fabricated leads and boosted real ones. Hook removed; script is a no-op guard.
+            # See FIXES_20261127_VRINI.md.
+
             if enabled:
                 try:
                     from app.services.outreach_lifecycle import run_automatic_cycle
@@ -251,6 +255,18 @@ if __name__ == "__main__":
                 logging.info("re-learned legacy patterns: %s", result)
             except Exception as e:
                 logging.error("legacy relearn failed: %s", e)
+
+            try:
+                # 28 Nov 2026: Automated hourly/nightly call learning snapshot
+                global _last_learning_hour
+                _now_h = datetime.utcnow().strftime("%Y-%m-%d-%H")
+                if '_last_learning_hour' not in globals() or _last_learning_hour != _now_h:
+                    from scripts.call_learning_snapshot import main as _take_snapshot
+                    _take_snapshot()
+                    _last_learning_hour = _now_h
+                    logging.info("automated call learning snapshot recorded for %s", _now_h)
+            except Exception as e:
+                logging.error("automated call learning snapshot failed: %s", e)
 
             try:
                 from app.services.heartbeat import beat
