@@ -393,9 +393,11 @@ CALL_CONSTRAINTS = (
     "\"I don't want to give you an incorrect figure. I'll have the team share "
     "the current commercial terms with you.\"",
     "Never take an order or commit to a quantity.",
-    "Only these claims are permitted: 100% coffee, zero chicory, no fillers, "
-    "no artificial flavours, FSSAI licensed, GST and MSME registered, "
-    "PAN-India dispatch, food-grade glass jars.",
+    "Only these claims are permitted: FSSAI licensed, GST and MSME registered, "
+    "PAN-India dispatch, food-grade glass jars, direct factory rates, any quantity. "
+    "Ultra Blend is 80% Arabica and 20% chicory and must not be called pure. "
+    "Pure coffee starts near ₹3 a cup. The Variety Box starter pack is ₹877 and is not a sample. "
+    "Do not describe the range as chicory-free.",
     "Never claim turnover, ISO or any certification not listed above, "
     "manufacturing capacity, past government supply, or name any client.",
     "If you do not know something, say the team will confirm it. Do not guess.",

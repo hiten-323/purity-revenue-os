@@ -2301,11 +2301,12 @@ def discover_agglo_wholesalers(
     # Enrich with pitch context
     result["pitch_angle"] = (
         "These wholesalers already handle instant/agglomerated coffee at volume. "
-        "Pitch Purity Beans as a margin-premium add-on: ₹360–420/kg vs ₹180–240/kg for agglo. "
-        "Lead with the '100% pure, zero chicory' positioning and offer a trial pallet."
+        "Pitch Purity Beans on the domestic terms: 25% trade + 5% cash discount "
+        "on MRP (up to 30%), direct factory rates, any quantity / no MOQ. "
+        "Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee."
     )
-    result["target_skus"] = ["Purista 500g", "Purica 500g", "Ultra Blend 250g"]
-    result["suggested_moq"] = "10 kg per SKU (₹3,600–4,200 opening order)"
+    result["target_skus"] = ["Purista 50g", "Purica 50g", "Ultra Blend 50g"]
+    result["suggested_moq"] = "any quantity / no MOQ"
     result["saved"] = saved
     return result
 
@@ -6188,7 +6189,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I saw you had a chance to look at my earlier email — thank you.\n\n"
                 f"I wanted to follow up briefly. Purity Beans is actively expanding distribution in "
                 f"{lead.city or 'your region'} and I believe your network would be a strong fit.\n\n"
-                f"Our distributor margins are 28–35%, and we provide free sample kits with no commitment required.\n\n"
+                f"{_B2B_TERMS}.\n\n"
                 f"Would 15 minutes this week work for a quick call?\n\n"
                 f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
             )
@@ -6198,9 +6199,9 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I wanted to make sure my earlier note didn't get buried — "
                 f"we're building our distributor network in {lead.city or 'your region'} and I'd love to connect.\n\n"
                 f"Quick summary:\n"
-                f"• Distributor margin: 28–35%\n"
+                f"• {_B2B_TERMS}\n"
                 f"• Arabica + Robusta, FSSAI compliant\n"
-                f"• Free sample kit, no commitment\n\n"
+                f"• Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee\n\n"
                 f"Could we have a 15-minute call this week?\n\n"
                 f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
             )
@@ -6209,8 +6210,8 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
         body = (
             f"Hi {name},\n\n"
             f"{'I noticed you had a look at our coffee supply details — ' if opened else 'Just a quick follow-up — '}"
-            f"I wanted to check if you had a chance to consider a tasting session for {lead.company}.\n\n"
-            f"We work with hotels, restaurants and cafes across India and can arrange a complimentary tasting visit at your property.\n\n"
+            f"I wanted to check if you had a chance to review the rate card for {lead.company}.\n\n"
+            f"We work with hotels, restaurants and cafes across India. {_B2B_TERMS}.\n\n"
             f"Would that be useful?\n\n"
             f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
         )
@@ -6220,7 +6221,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"Hi {name},\n\n"
             f"{'Thank you for looking at our pantry program details. ' if opened else 'Just following up on my earlier note. '}"
             f"I know decisions like this take time — so I wanted to offer a simple next step:\n\n"
-            f"We can send a free tasting kit for your team this week with no paperwork or commitment.\n\n"
+            f"{_B2B_TERMS}.\n\n"
             f"If the team likes it, we can discuss a pilot subscription. If not, no pressure at all.\n\n"
             f"Would that work?\n\n"
             f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
@@ -6241,7 +6242,7 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"Hi {name},\n\n"
             f"{'Thank you for taking a look at my earlier email. ' if opened else 'Just a quick follow-up — '}"
             f"I wanted to check if you had any questions about Purity Beans premium coffee.\n\n"
-            f"We are happy to send a free sample kit with no obligation.\n\n"
+            f"{_B2B_TERMS}.\n\n"
             f"Would that work for you?\n\n"
             f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
         )
@@ -6261,21 +6262,20 @@ _FOUNDER_PHONE = f"{_FOUNDER_PHONE_PRIMARY} / {_FOUNDER_PHONE_ALT}"
 
 # The single hook that matters per segment — used as the opening line for a lead
 # who ignored the email, where we get one short message to earn a reply.
+from app.services.b2b_terms import DOMESTIC_B2B_TERMS as _B2B_TERMS
 _WA_HOOK = {
-    # Margins must match every other channel (outreach_templates._SEGMENT_VALUEPROP,
-    # the email copy and the AI-call script all say 35-42%). The old WhatsApp copy
-    # said 28-35%, so a distributor was quoted a different deal depending on which
-    # channel reached them.
-    "distributor":  "Distributor margin 35–42% + free sample kit",
-    "wholesale":    "Wholesale margin 35–42% + free sample kit",
-    "retail":       "Shelf-ready 100% coffee, 22–28% retail margin",
-    "grocery":      "Shelf-ready 100% coffee, 22–28% retail margin",
-    "horeca":       "Free tasting for your team — premium 100% coffee",
-    "hotel":        "Free tasting for your team — premium 100% coffee",
-    "cafe":         "100% coffee, zero chicory — free tasting",
-    "corporate":    "Office pantry coffee, 30–40% cheaper than retail",
-    "gifting":      "Premium coffee gift hampers from ₹499, custom branding",
-    "government":   "FSSAI + GST compliant institutional supply",
+    # One commercial sentence on every segment. Older per-channel margins
+    # quoted a different deal depending on who reached the buyer.
+    "distributor":  _B2B_TERMS,
+    "wholesale":    _B2B_TERMS,
+    "retail":       _B2B_TERMS,
+    "grocery":      _B2B_TERMS,
+    "horeca":       _B2B_TERMS,
+    "hotel":        _B2B_TERMS,
+    "cafe":         _B2B_TERMS,
+    "corporate":    _B2B_TERMS,
+    "gifting":      _B2B_TERMS,
+    "government":   _B2B_TERMS,
 }
 
 
@@ -6318,7 +6318,7 @@ def _phone_first_whatsapp(lead, step: int) -> str:
     never invent a URL. Without it the message points at the real website.
     """
     seg = (lead.segment or lead.division or "corporate").lower()
-    hook = _WA_HOOK.get(seg, "100% pure instant coffee — no chicory")
+    hook = _WA_HOOK.get(seg, _B2B_TERMS)
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     greeting = f"Namaste {name} ji" if name else "Namaste"
     company = _display_company(lead)
@@ -6335,23 +6335,22 @@ def _phone_first_whatsapp(lead, step: int) -> str:
             f"Bold (Premium Agglomerated), Ultra Blend.\n"
             f"FSSAI licensed · MSME registered · GST compliant.\n\n"
             f"{links}\n\n"
-            f"Shall I send a free sample? Just reply YES — no commitment.\n"
+            f"Shall I send the rate card? Just reply YES.\n"
             f"{_FOUNDER_PHONE}"
         )
     if step == 3:
         return (
             f"{greeting} 🙏\n\n"
             f"Hiten from Purity Beans — following up on the coffee details I sent for {company}.\n\n"
-            f"Any questions on the range or bulk pricing? I can send a free sample so your "
-            f"team can taste it before deciding anything.\n\n"
-            f"Reply YES and I'll arrange it.\n"
+            f"Any questions on the range or the rate card? {_B2B_TERMS}.\n\n"
+            f"Reply YES and I'll send it.\n"
             f"{_FOUNDER_PHONE}"
         )
     return (
         f"{greeting} 🙏\n\n"
         f"Last note from me — I don't want to keep pinging you.\n\n"
         f"If premium instant coffee is relevant for {company} this quarter, reply YES and "
-        f"I'll send a sample. If not, no problem at all — keep my number and reach out "
+        f"I'll send the rate card. If not, no problem at all — keep my number and reach out "
         f"whenever it makes sense.\n\n"
         f"Thank you for your time.\n"
         f"{_FOUNDER_PHONE}"
@@ -6381,7 +6380,7 @@ def _followup_whatsapp(lead, days_stalled: int, step: int = 0) -> str:
         return _phone_first_whatsapp(lead, step or 2)
 
     seg = (lead.segment or lead.division or "corporate").lower()
-    hook = _WA_HOOK.get(seg, "100% pure instant coffee — no chicory")
+    hook = _WA_HOOK.get(seg, _B2B_TERMS)
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     greeting = f"Namaste {name} ji" if name else "Namaste"
     replied = (lead.status or "") in (
@@ -6396,7 +6395,7 @@ def _followup_whatsapp(lead, days_stalled: int, step: int = 0) -> str:
             f"Hiten here, Purity Beans — thank you for your reply on email.\n"
             f"Continuing here since WhatsApp is usually quicker.\n\n"
             f"{hook}.\n\n"
-            f"Shall I send a free sample kit, or would a quick 10-min call suit you better?\n"
+            f"Shall I send the rate card, or would a quick 10-min call suit you better?\n"
             f"{_FOUNDER_PHONE}"
         )
 
@@ -6415,8 +6414,7 @@ def _followup_whatsapp(lead, days_stalled: int, step: int = 0) -> str:
         f"Hiten here, Founder at Purity Beans.\n\n"
         f"We're a new Indian coffee brand supplying premium instant coffee to "
         f"distributors, hotels, offices and retailers.\n\n"
-        f"{hook}, and a sample kit so you can evaluate the product before "
-        f"considering any order.\n\n"
+        f"{hook}.\n\n"
         f"🌐 {_WEBSITE_URL}\n\n"
         f"Would you like me to send our catalogue and price list?\n"
         f"{_FOUNDER_PHONE}"
@@ -6723,7 +6721,7 @@ _SEQUENCE_TERMINAL = {
 _CONVERSION_LADDER = {
     "REPLIED":           ("founder_call", 0, "They responded — qualify: need, volume, decision maker"),
     "MEETING_BOOKED":    ("founder_call", 0, "Run the booked meeting"),
-    "MEETING_COMPLETED": ("sample",       1, "Dispatch the free sample while interest is fresh"),
+    "MEETING_COMPLETED": ("proposal",     1, "Send factory pricing / rate card the next day"),
     "SAMPLE_SENT":       ("whatsapp",     4, "Sample feedback — has the team tasted it?"),
     "FEEDBACK_RECEIVED": ("proposal",     1, "Send pricing / proposal"),
     "PROPOSAL_SENT":     ("whatsapp",     3, "Proposal follow-up"),
@@ -6739,6 +6737,19 @@ _CONVERSION_ORDER = list(_CONVERSION_LADDER.keys())
 _CONVERSION_CLOSED = {"ORDER_WON", "ONBOARDED", "ACCOUNT_GROWTH", "LOST", "DEAD", "NOT_INTERESTED"}
 
 
+def conversion_step_for(lead) -> tuple | None:
+    """Next conversion action. A sample is scheduled only when the buyer asked."""
+    status = (getattr(lead, "status", "") or "").upper()
+    if status in _CONVERSION_CLOSED:
+        return None
+    if status == "MEETING_COMPLETED":
+        from app.services.b2b_terms import sample_offer_allowed
+        if sample_offer_allowed(getattr(lead, "call_outcome_last", None)):
+            return ("sample", 1, "Buyer asked for a sample — dispatch it")
+        return _CONVERSION_LADDER["MEETING_COMPLETED"]
+    return _CONVERSION_LADDER.get(status)
+
+
 def _schedule_conversion_step(db, lead):
     """
     Schedule the next conversion action for a lead that has engaged. Idempotent:
@@ -6750,7 +6761,7 @@ def _schedule_conversion_step(db, lead):
     status = (lead.status or "").upper()
     if status in _CONVERSION_CLOSED:
         return None
-    entry = _CONVERSION_LADDER.get(status)
+    entry = conversion_step_for(lead)
     if not entry:
         return None
     channel, wait_days, reason = entry
@@ -7270,7 +7281,7 @@ def next_best_action(lead) -> dict:
                 "blocked": False, "priority": 0}
 
     # An engaged lead is driven by the conversion ladder, not by cold priority.
-    conv = _CONVERSION_LADDER.get(status)
+    conv = conversion_step_for(lead)
     if conv:
         channel, wait, why = conv
         ok, detail = _channel_available(lead, channel if channel in _CHANNEL_PRIORITY else "founder_call")
@@ -8124,8 +8135,8 @@ def founder_power_hour(calls: int = 10, approvals: int = 15, db: Session = Depen
         Zimbabwean firm. A Maps place is the only evidence that the business
         itself exists.
         """
-        return bool(getattr(l, "maps_rating", None)
-                    or getattr(l, "maps_reviews_count", None))
+        from app.services.lead_quality import morning_queue_verified
+        return morning_queue_verified(l)
 
     scored = []
     for l in leads:
@@ -8445,19 +8456,10 @@ def get_revenue_actions(db: Session = Depends(get_db)):
     return {"actions": actions, "total_margin": int(total_margin)}
 
 
-@router.get("/b2b/email/approval-inbox")
-def get_approval_inbox(db: Session = Depends(get_db)):
-    """
-    Returns all PENDING email drafts with full lead context for founder review.
-    Also returns aggregate pipeline & margin for selected batch.
-    """
+def _approval_inbox_rows(db):
+    """Pending drafts, hot buyer replies first, then the lead's score."""
     from app.models.models import B2BLead, EmailDraft
-    from app.services.email_sender import validate_email_quality
 
-    # A draft for a lead with no address can never send — approve-journey skips
-    # it at the send guard. Counting those made the header badge read 122 when
-    # only 74 were actually sendable, so the founder was shown 48 approvals that
-    # would silently do nothing. Same defect as the old "Approve All 418" total.
     rows = (
         db.query(EmailDraft, B2BLead)
         .join(B2BLead, EmailDraft.lead_id == B2BLead.id)
@@ -8467,9 +8469,31 @@ def get_approval_inbox(db: Session = Depends(get_db)):
             B2BLead.email.isnot(None),
             func.trim(B2BLead.email) != "",
         )
-        .order_by(B2BLead.score.desc())
         .all()
     )
+
+    def _key(pair):
+        draft, lead = pair
+        hot = 0 if str(draft.follow_up_type or "").startswith("hot_reply_") else 1
+        return (hot, -(lead.score or 0), -(draft.id or 0))
+
+    return sorted(rows, key=_key)
+
+
+@router.get("/b2b/email/approval-inbox")
+def get_approval_inbox(db: Session = Depends(get_db)):
+    """
+    Returns all PENDING email drafts with full lead context for founder review.
+    Also returns aggregate pipeline & margin for selected batch.
+    """
+    from app.services.email_sender import validate_email_quality
+
+    # A draft for a lead with no address can never send — approve-journey skips
+    # it at the send guard. Counting those made the header badge read 122 when
+    # only 74 were actually sendable, so the founder was shown 48 approvals that
+    # would silently do nothing. Same defect as the old "Approve All 418" total.
+    # Hot price/catalogue replies sort above the cold score order.
+    rows = _approval_inbox_rows(db)
 
     from app.services.revenue_engine import data_completeness, revenue_potential
 
@@ -8487,7 +8511,10 @@ def get_approval_inbox(db: Session = Depends(get_db)):
         if lead.contact_name:
             first_name = lead.contact_name.split()[0]
 
-        quality = validate_email_quality(draft.subject or "", draft.body or "")
+        quality = validate_email_quality(
+            draft.subject or "", draft.body or "",
+            last_outcome=getattr(lead, "call_outcome_last", None),
+        )
 
         # Unified confidence + revenue view (real computed fields only)
         rp = revenue_potential(lead)
@@ -8789,7 +8816,7 @@ def approve_and_send(req: ApproveAndSendRequest, background_tasks: BackgroundTas
         subject = draft.subject
 
         # ── Quality gate: block on critical issues unless founder explicitly overrides ──
-        quality = validate_email_quality(subject or "", body or "")
+        quality = validate_email_quality(subject or "", body or "", last_outcome=None)
         if not quality["passed"] and not req.force_send:
             results.append({
                 "draft_id": draft_id, "lead_id": lead.id, "company": lead.company,

@@ -190,12 +190,12 @@ def _question_for(intent: str | None, objection: str | None) -> str:
     if objection:
         return f"Previous similar conversations most often raised {objection.lower()} — acknowledge it without inventing terms and offer founder follow-up."
     return {
-        "SAMPLE_REQUESTED": "Would a small sample be useful for you to evaluate first?",
+        "SAMPLE_REQUESTED": "Do not offer a sample unless they already asked. Share the rate card and domestic terms.",
         "CATALOGUE_REQUESTED": "Would you like the range and pack sizes by email?",
         "PRICING_REQUESTED": "If commercial details matter, I can have the founder share the current terms.",
         "MEETING_REQUESTED": "Would a short conversation with the founder be useful?",
         "CALLBACK": "What would be a convenient time for the founder to follow up?",
-        "INTERESTED": "Would you like the range and a sample option?",
+        "INTERESTED": "Would you like the range and the domestic trade terms?",
     }.get(intent or "", "Would you be open to hearing how Purity Beans could fit your coffee requirement?")
 
 

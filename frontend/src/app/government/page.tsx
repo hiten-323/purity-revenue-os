@@ -401,7 +401,7 @@ export default function GovernmentPage() {
                                       
                                       <div className="space-y-1">
                                         <span className="text-gray-500 block uppercase text-[7px]">Bid Strategy Recommendation</span>
-                                        <p className="text-gray-300 text-[11px] font-medium">{t.bid_strategy || "Highlight pure instant coffee zero-chicory formulation to qualify technical evaluation benchmarks."}</p>
+                                        <p className="text-gray-300 text-[11px] font-medium">{t.bid_strategy || "State the domestic terms and that Ultra Blend is 80% Arabica / 20% chicory, never a pure coffee."}</p>
                                       </div>
                                     </td>
                                   </tr>

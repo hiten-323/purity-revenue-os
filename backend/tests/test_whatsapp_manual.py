@@ -129,7 +129,8 @@ def test_queue_journals_a_queued_step_not_a_sent_one(db):
 def test_distributor_gets_the_margin_pitch(db):
     _lead(db, company="Sidhant Agencies", segment="distributor")
     row = o.manual_whatsapp_queue(db, limit=5, journal=False)[0]
-    assert "28%" in row["message"]
+    assert "25% trade" in row["message"]
+    assert "5% cash" in row["message"]
 
 
 def test_no_forbidden_claims_in_the_copy(db):

@@ -622,7 +622,7 @@ _SEGMENT_FOCUS = {
         "For office pantry supply we offer:\n"
         "• Direct wholesale contract pricing\n"
         "• Bulk packs for high-volume consumption\n"
-        "• PAN India dispatch with next-day shipping on orders above minimum quantity"
+        "• PAN India dispatch, any quantity"
     ),
     "horeca":      (
         "For hospitality supply we offer:\n"
@@ -632,13 +632,13 @@ _SEGMENT_FOCUS = {
     ),
     "distributor": (
         "For distribution partnerships we offer:\n"
-        "• Trade margins of 35–42% on MRP\n"
-        "• Exclusive regional territory (selective)\n"
+        "• 25% trade + 5% cash discount on MRP (up to 30%)\n"
+        "• Direct factory rates, any quantity / no MOQ\n"
         "• Fast-moving freeze-dried SKUs with strong shelf rotation"
     ),
     "wholesale":   (
         "For wholesale partnerships we offer:\n"
-        "• Trade margins of 35–42% on MRP\n"
+        "• 25% trade + 5% cash discount on MRP (up to 30%)\n"
         "• Bulk pack formats for retailer redistribution\n"
         "• Consistent supply with PAN India logistics"
     ),
@@ -727,7 +727,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Selective regional territory and dealer support",
                     "Consistent PAN-India supply and strong shelf rotation"],
         "use_case": "supplying retailers, kirana networks, and institutional buyers in your territory",
-        "next_step": "we'd be glad to share the dealer margin sheet and send a complimentary sample kit",
+        "next_step": "we'd be glad to share the dealer rate card: 25% trade + 5% cash discount on MRP (up to 30%)",
     },
     "corporate": {
         "subject": "Office Pantry Coffee Supply — {company}",
@@ -737,7 +737,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Reliable replenishment with transparent contract pricing",
                     "Simple procurement — single point of contact, PAN-India dispatch"],
         "use_case": "office pantry supply, employee beverage programs, and meeting-room refreshments",
-        "next_step": "we can send complimentary samples for your pantry team to try",
+        "next_step": "we can share the rate card for your pantry team",
     },
     "hotel": {
         "subject": "Premium Coffee Supply for {company}",
@@ -747,17 +747,17 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Single-serve sachets and bulk jars for breakfast and in-room service",
                     "Dependable supply so you never run short in season"],
         "use_case": "in-room amenities, breakfast service, and banquet/conference catering",
-        "next_step": "we'd be happy to arrange a complimentary tasting for your F&B team",
+        "next_step": "we'd be happy to share the rate card for your F&B team",
     },
     "cafe": {
         "subject": "Coffee Supply Partnership — {company}",
         "why": "we work with cafés{loc} that care about beverage quality and repeat customers.",
         "angle": "Why cafés choose Purity Beans",
-        "bullets": ["100% coffee, no chicory — a clean, premium cup",
+        "bullets": ["25% trade + 5% cash discount on MRP (up to 30%), direct factory rates",
                     "Freeze-dried Arabica & Robusta options for your menu",
                     "Consistent supply that keeps your regulars coming back"],
         "use_case": "your instant/base coffee menu and high-volume service",
-        "next_step": "we can send samples so your team can taste the difference",
+        "next_step": "we can share the rate card so your team can compare the terms",
     },
     "retail": {
         "subject": "Stock Purity Beans Coffee — {company}",
@@ -767,7 +767,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Display-ready packaging with shelf appeal",
                     "Competitive retail margins and replenishment support"],
         "use_case": "shelf placement, promotions, and repeat consumer purchase",
-        "next_step": "we can share the retail margin sheet and a sample pack",
+        "next_step": "we can share the retail rate card: 25% trade + 5% cash discount on MRP (up to 30%)",
     },
     "facility_management": {
         "subject": "Multi-Site Coffee Supply — {company}",
@@ -777,7 +777,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Consolidated billing and transparent contract pricing",
                     "Reliable PAN-India dispatch across all your locations"],
         "use_case": "centralised pantry supply across the sites you manage",
-        "next_step": "we can put together a multi-site supply proposal and send samples",
+        "next_step": "we can put together a multi-site supply proposal and the rate card",
     },
     "hospital": {
         "subject": "Reliable Pantry Coffee Supply — {company}",
@@ -787,7 +787,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Reliable replenishment for staff, admin, and cafeteria pantries",
                     "Bulk formats with transparent institutional pricing"],
         "use_case": "staff pantries, administrative areas, and cafeteria service",
-        "next_step": "we'd be glad to share institutional pricing and send samples",
+        "next_step": "we'd be glad to share institutional pricing and the rate card",
     },
     "government": {
         "subject": "Institutional Coffee Supply — {company}",
@@ -807,7 +807,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Custom assortment boxes and festive packs",
                     "Bulk corporate-gifting pricing and dependable timelines"],
         "use_case": "festive hampers, corporate gifting, and event packs",
-        "next_step": "we can share gifting formats and send a sample assortment",
+        "next_step": "we can share gifting formats and the rate card",
     },
     "education": {
         "subject": "Campus Pantry Coffee Supply — {company}",
@@ -817,7 +817,7 @@ _CATEGORY_PROFILE: dict[str, dict] = {
                     "Bulk formats for cafeterias and canteens",
                     "Reliable supply with transparent institutional pricing"],
         "use_case": "staff rooms, cafeterias, and administrative pantries",
-        "next_step": "we'd be happy to share institutional pricing and send samples",
+        "next_step": "we'd be happy to share institutional pricing and the rate card",
     },
 }
 _CATEGORY_PROFILE["wholesale"] = _CATEGORY_PROFILE["distributor"]
@@ -960,6 +960,8 @@ def generate_b2b_pitch_email(lead: B2BLead) -> tuple[str, str]:
         cta = "Would you be open to reviewing our catalogue and trade pricing?"
 
     subject = f"Purity Beans instant coffee — {company}"
+    from app.services.b2b_terms import buyer_offer_block
+    offer = buyer_offer_block()
 
     body = f"""{greeting}
 
@@ -967,7 +969,7 @@ I hope you are doing well.
 
 {why_line} {prop_line}
 
-Purity Beans is a premium instant coffee brand of Pure Pantry Provisions. We offer a 100% pure instant coffee range — including both premium freeze-dried and agglomerated options — with zero chicory, zero artificial flavors, and no additives.
+Purity Beans is a premium instant coffee brand of Pure Pantry Provisions. {offer}
 
 We're FSSAI Licensed, MSME Registered, GST Compliant, with reliable PAN-India supply.
 
@@ -1060,7 +1062,7 @@ _QUALITY_FLAGS = [
 ]
 
 
-def validate_email_quality(subject: str, body: str) -> dict:
+def validate_email_quality(subject: str, body: str, last_outcome: str | None = None) -> dict:
     """
     Run the automated quality gate on a draft email.
     Returns:
@@ -1071,6 +1073,9 @@ def validate_email_quality(subject: str, body: str) -> dict:
         "warnings": [...], # should-fix issues
         "passed": bool,    # False if any block-level issue found
       }
+
+    last_outcome lets a sample or tasting-kit line through only when the
+    buyer already asked (need_sample or SAMPLE_REQUESTED).
     """
     text = (subject + "\n" + body).lower()
     blocks: list[dict] = []
@@ -1101,6 +1106,16 @@ def validate_email_quality(subject: str, body: str) -> dict:
                 blocks.append(entry)
             else:
                 warnings.append(entry)
+
+    # Shared buyer-copy rules: MRP currency variants, 100% claims, MOQ,
+    # factory claims, and unsolicited samples. The legacy "mrp rs" substring
+    # misses "mrp₹" and "M.R.P. Rs"; buyer_copy_blocks is the stricter check.
+    from app.services.b2b_terms import buyer_copy_blocks
+    seen = {b["id"] for b in blocks}
+    for extra in buyer_copy_blocks(subject + "\n" + body, last_outcome=last_outcome):
+        if extra["id"] not in seen:
+            blocks.append(extra)
+            seen.add(extra["id"])
 
     deductions = len(blocks) * 20 + len(warnings) * 5
     score = max(0, 100 - deductions)

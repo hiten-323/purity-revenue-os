@@ -107,7 +107,7 @@ def test_run_cycle_still_calls_when_email_is_draft_only(db, registry, monkeypatc
 
     _lead(db, company="Draft Only Cafe", phone="9876543210",
           email="info@draft.example", email_trust=DISCOVERED,
-          email_confidence=10, estimated_value=0,
+          email_confidence=10, estimated_value=0, coffee_buying_score=70,
           stage_entered_date=datetime.utcnow())
 
     result = run_cycle(db, limit=5)

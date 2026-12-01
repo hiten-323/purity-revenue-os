@@ -47,8 +47,9 @@ OPENER_VARIANTS: dict[str, dict[str, str]] = {
     "purity_claims": {
         "label": "Lead with the product facts",
         "instruction": ("After the disclosure, lead with the permitted product "
-                        "facts in one sentence: 100% coffee, zero chicory, no "
-                        "fillers. Then ask if it could be useful for them."),
+                        "facts in one sentence: FSSAI licensed, food-grade glass jars, "
+                        "direct factory rates, any quantity. Ultra Blend is a chicory "
+                        "blend and is not pure coffee. Then ask if it could be useful."),
     },
     "sample_offer": {
         "label": "Lead with a no-obligation catalogue/sample ask",

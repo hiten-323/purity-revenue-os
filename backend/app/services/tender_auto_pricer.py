@@ -71,7 +71,7 @@ Organisation: {lead.company}
 City: {lead.city}
 Contact: {lead.contact_name or 'Procurement Manager'}
 
-Product: Purity Beans {product} Instant Coffee (100% Natural)
+Product: Purity Beans {product} Instant Coffee
 Volume: {monthly_kg} kg/month
 Base Rate: Rs {base:.0f}/kg
 Discount Applied: {discount_pct:.0f}%
@@ -80,8 +80,8 @@ Monthly Value: Rs {monthly_value:,.0f}
 Annual Contract Value: Rs {annual_value:,.0f}
 
 Why Purity Beans:
-- No artificial flavours, no chicory — pure coffee
-- Free tasting kit dispatched before order commitment
+- No artificial flavours. Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee
+- 25% trade + 5% cash discount on MRP (up to 30%), direct factory rates, any quantity / no MOQ
 - GeM-registered supplier (UDYAM-PB-XXXX)
 - 7-day delivery guarantee across Punjab/Haryana
 - Flexible payment: 30-day credit on orders above Rs 10,000/month
