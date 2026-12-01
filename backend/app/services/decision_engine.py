@@ -336,8 +336,10 @@ STATUS_TO_STAGE = {
 
 def classify_action(d: "LeadDecision") -> Optional[dict]:
     """
-    Decide the single next best action for a lead (moved from
-    FounderActionEngine.tsx — the UI no longer classifies).
+    Decide the single next best action for a lead.
+
+    Classification lives only here. The dashboard renders the result; it does
+    not choose the action.
 
     Returns an immutable recommendation dict exposing (spec §22):
     confidence, evidence, expected_impact, recommended_action, expected_duration.
