@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 
+from app.services.b2b_terms import DOMESTIC_B2B_TERMS
+
 SIGNATURE = (
     "\n\nWarm Regards,\nHiten Jain\nFounder | Pure Pantry Provisions\n"
     "📞 +91 90849 58495 | WhatsApp: +91 98555 93323\n"
@@ -43,54 +45,54 @@ TEMPLATES: dict[str, dict] = {
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nMain Hiten Jain hun — Purity Beans ka Founder.\n"
             f"{c or 'aapke sheher'} mein distribution ke liye email bheja tha.\n\n"
-            "• Margin: 35-42%\n• Free sample kit\n\nKya 15 min milenge?\n+91 90849 58495"
+            f"• {DOMESTIC_B2B_TERMS}\n\nKya 15 min milenge?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",      "text": '"Namaste, kya main {name} ji se baat kar sakta hun?"'},
             {"label": "Introduction", "text": '"Ji, main Purity Beans coffee ki taraf se call kar raha hun — email aur WhatsApp bheja tha."'},
             {"label": "Hook",         "text": '"Hum {city} mein distributor partner dhundh rahe hain. 5 minutes hain?"'},
-            {"label": "Value Prop",   "text": '"Distributor margin 35-42% aur free sample kit — koi commitment nahi."'},
+            {"label": "Value Prop",   "text": f'"{DOMESTIC_B2B_TERMS}."'},
             {"label": "CTA",          "text": '"Kya is hafte ek choti meeting rakh sakte hain?"'},
         ],
     },
     "retail": {
         "email_subject": "Stock Purity Beans Coffee — Retailer Partnership",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — 22-28% margin, shelf-ready.\n\n"
-            "Free sample pack bhej sakta hun?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — {DOMESTIC_B2B_TERMS}.\n\n"
+            "Rate card bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans coffee {city} mein stock karne ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": '"22-28% margin aur shelf-ready packaging — kya aap sample dekhna chahenge?"'},
-            {"label": "CTA",     "text": '"Kya is hafte sample pack bhej sakta hun?"'},
+            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS}."'},
+            {"label": "CTA",     "text": '"Kya is hafte rate card bhej sakta hun?"'},
         ],
     },
     "horeca": {
         "email_subject": "Premium Coffee Supply | Purity Beans",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans coffee supply. Free tasting session arrange kar sakte hain.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans coffee supply. {DOMESTIC_B2B_TERMS}.\n\n"
             "10 min milenge?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",  "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans premium coffee supply ke baare mein call kar raha tha."'},
             {"label": "Qualify",  "text": '"Aap currently coffee kahan se lete hain aur monthly kitna use hota hai?"'},
-            {"label": "Value",    "text": '"Hum premium instant coffee wholesale price par dete hain — free tasting ke saath."'},
-            {"label": "CTA",      "text": '"Kya is hafte ek tasting session rakh sakte hain?"'},
+            {"label": "Value",    "text": f'"{DOMESTIC_B2B_TERMS}."'},
+            {"label": "CTA",      "text": '"Kya is hafte rate card dekh sakte hain?"'},
         ],
     },
     "corporate": {
         "email_subject": "Upgrade Your Office Coffee | Purity Beans Pantry Program",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — retail se 30-40% sasta, "
-            f"{c or 'aapke office'} ke liye.\n\nPilot ke baare mein baat karein?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — {DOMESTIC_B2B_TERMS}. "
+            f"{c or 'aapke office'} ke liye.\n\nRate card ke baare mein baat karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} Admin/Procurement team se hain?"'},
             {"label": "Pitch",   "text": '"Purity Beans — office coffee pantry program ke baare mein call kar raha tha."'},
             {"label": "Qualify", "text": '"Aapke office mein kitne employees hain aur coffee kahan se aati hai?"'},
-            {"label": "Value",   "text": '"Hum monthly subscription dete hain — retail se 30-40% sasta, auto-replenishment ke saath."'},
+            {"label": "Value",   "text": f'"{DOMESTIC_B2B_TERMS}."'},
             {"label": "CTA",     "text": '"Kya ek small pilot start kar sakte hain?"'},
         ],
     },
@@ -98,26 +100,26 @@ TEMPLATES: dict[str, dict] = {
         "email_subject": "Premium Coffee Gift Hampers | Purity Beans",
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nCorporate gifting ke liye premium coffee hampers. "
-            "Rs.499 se shuru, custom branding.\n\nCatalogue share karun?\n+91 90849 58495"
+            f"{DOMESTIC_B2B_TERMS}. Custom branding.\n\nCatalogue share karun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} HR/Admin department se hain?"'},
             {"label": "Pitch",   "text": '"Purity Beans se hun — corporate gifting ke liye premium coffee hampers offer kar raha tha."'},
-            {"label": "Hook",    "text": '"Rs.499 se shuru, custom branding aur bulk discount available hai."'},
+            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS}. Custom branding available hai."'},
             {"label": "CTA",     "text": '"Kya catalogue share kar sakta hun?"'},
         ],
     },
     "private_label": {
         "email_subject": "Private Label Coffee | Pure Pantry Provisions",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPrivate label coffee — custom packaging, MOQ 100 kg, "
-            "pilot 2 weeks mein.\n\nBaat karein?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPrivate label coffee — custom packaging, {DOMESTIC_B2B_TERMS}. "
+            "Pilot 2 weeks mein.\n\nBaat karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",    "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",      "text": '"Private label coffee ke baare mein email kiya tha."'},
             {"label": "Qualify",    "text": '"Aapka brand kis segment mein hai aur monthly volume kya hoga?"'},
-            {"label": "Value Prop", "text": '"MOQ 100 kg se, custom packaging, FSSAI compliant — pilot 2 weeks mein."'},
+            {"label": "Value Prop", "text": f'"{DOMESTIC_B2B_TERMS}. Custom packaging, FSSAI compliant."'},
             {"label": "CTA",        "text": '"Kya ek NDA sign karke pilot discuss kar sakte hain?"'},
         ],
     },
@@ -129,13 +131,13 @@ TEMPLATES: dict[str, dict] = {
     "wholesale": {
         "email_subject": "Wholesale Coffee Supply — Purity Beans",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — bulk pack, 35-42% margin.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — {DOMESTIC_B2B_TERMS}.\n\n"
             "Rate list bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans wholesale supply ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": '"Bulk pack 35-42% margin ke saath — rate list bhejun?"'},
+            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS} — rate list bhejun?"'},
             {"label": "CTA",     "text": '"Kya is hafte baat kar sakte hain?"'},
         ],
     },
@@ -183,14 +185,14 @@ CHANNEL_LABELS = {
 }
 
 _SEGMENT_VALUEPROP = {
-    "distributor":   "distributor margins of 35-42% on 100% pure instant coffee (zero chicory), with a free sample kit",
-    "retail":        "shelf-ready 100% pure instant coffee at 22-28% retail margin, with a free sample pack",
-    "wholesale":     "bulk 100% pure instant coffee at 35-42% margin",
-    "horeca":        "premium 100% pure instant coffee for your establishment, with a free tasting",
-    "corporate":     "an office coffee pantry program 30-40% cheaper than retail",
-    "gifting":       "premium coffee gift hampers from ₹499 with custom branding",
-    "private_label": "private-label coffee manufacturing, MOQ 100 kg, FSSAI compliant",
-    "government":    "FSSAI-licensed, GST-registered institutional coffee supply",
+    "distributor":   DOMESTIC_B2B_TERMS,
+    "retail":        DOMESTIC_B2B_TERMS,
+    "wholesale":     DOMESTIC_B2B_TERMS,
+    "horeca":        DOMESTIC_B2B_TERMS,
+    "corporate":     DOMESTIC_B2B_TERMS,
+    "gifting":       DOMESTIC_B2B_TERMS + ", with gift-ready packaging",
+    "private_label": DOMESTIC_B2B_TERMS + ", with custom packaging, FSSAI compliant",
+    "government":    "FSSAI-licensed, GST-registered institutional coffee supply. " + DOMESTIC_B2B_TERMS,
 }
 
 
@@ -211,9 +213,9 @@ def linkedin_message(segment: str, name: str = "", city: str = "") -> str:
 def facebook_message(segment: str, name: str = "", city: str = "") -> str:
     greeting = f"Hi {name}," if name else "Hi there,"
     return (
-        f"{greeting} greetings from Purity Beans — 100% pure instant coffee, no chicory, "
-        f"FSSAI licensed. We offer {_valueprop(segment)}. Could I send you our catalogue and "
-        f"a complimentary sample? — Hiten, +91 90849 58495"
+        f"{greeting} greetings from Purity Beans, FSSAI licensed. "
+        f"We offer {_valueprop(segment)}. Could I send you our catalogue and "
+        f"the rate card? — Hiten, +91 90849 58495"
     )
 
 
@@ -228,7 +230,7 @@ def instagram_message(segment: str, name: str = "", city: str = "") -> str:
         f"{greeting} Hiten here from Purity Beans (Pure Pantry Provisions). "
         f"We offer {_valueprop(segment)}. "
         f"Here's a recent post if useful: {post} "
-        f"Happy to share catalogue + sample — +91 90849 58495"
+        f"Happy to share the catalogue and rate card — +91 90849 58495"
     )
 
 

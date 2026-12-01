@@ -19,10 +19,10 @@ they are not stored at all.
 TWO DIMENSIONS, NOT ONE
 -----------------------
 Buying Potential answers "do they need coffee". Commercial Fit answers "are
-they a good customer for us" — margin, order size against our minimum, and
-geographic efficiency. A 600-room hotel with a superb breakfast programme but
-sub-minimum margin is a worse opportunity than a small distributor with
-moderate signals and repeat-order potential, and a single score cannot say so.
+they a good customer for us" — margin, repeat-trade fit, and geographic
+efficiency. There is no kilogram minimum. A nearby distributor, supermarket,
+HoReCa account or gifting buyer with repeat demand outranks a one-off far
+from Abohar, and a single score cannot say so.
 """
 from __future__ import annotations
 
@@ -168,13 +168,47 @@ def score_buying_potential(evidence_rows) -> tuple[int, float, list, list]:
     return score, confidence, positives, disqualifiers
 
 
+# Repeat buyers. Gifting is included: seasonal programs still reorder.
+_REPEAT_TRADE = {
+    "distributor": 18,
+    "wholesaler": 16,
+    "supermarket": 16,
+    "modern_trade": 14,
+    "grocery_chain": 12,
+    "grocery": 12,
+    "kirana_store": 10,
+    "retail_chain": 12,
+    "horeca": 16,
+    "hotel": 14,
+    "restaurant": 14,
+    "cafe": 12,
+    "corporate_gifting": 14,
+    "gifting": 14,
+}
+
+
+def commercial_rank(lead) -> int:
+    """Send-queue rank: persisted final_score, else the opportunity score.
+
+    coffee_buying_score is a fit gate, not this rank. A cafe at 95 does not
+    outrank a distributor whose commercial score is higher.
+    """
+    stored = int(getattr(lead, "final_score", 0) or 0)
+    if stored > 0:
+        return stored
+    try:
+        return int(assess(lead, []).opportunity_score or 0)
+    except Exception:
+        return 0
+
+
 def score_commercial_fit(lead) -> tuple[int, list]:
     """
     Can we serve this profitably? 0–100, independent of how much they want coffee.
-    Uses only verified facts and our own published policy — never a guess about
-    the customer's payment behaviour, which we have no data for until they order.
+    Repeat-trade fit and distance. There is no kilogram minimum, and a missing
+    order size is not a penalty.
     """
-    from app.services.business_policies import MarginPolicy, SamplePolicy
+    from app.services.business_policies import MarginPolicy
 
     notes = []
     score = 50                       # neutral until evidence moves it
@@ -198,23 +232,6 @@ def score_commercial_fit(lead) -> tuple[int, list]:
         score -= 25
         notes.append(f"Category margin {margin_pct:.0f}% is BELOW the {floor:.0f}% floor")
 
-    # Order size against our minimum.
-    monthly_kg = float(getattr(lead, "expected_monthly_consumption_kg", 0) or 0)
-    if not monthly_kg:
-        est_annual = float(getattr(lead, "estimated_value", 0) or 0)
-        realization = getattr(MarginPolicy, "BLENDED_REALIZATION_PER_KG", 1400.0)
-        monthly_kg = (est_annual / realization / 12) if realization else 0.0
-    min_kg = getattr(SamplePolicy, "MIN_ORDER_KG", 20)
-    if monthly_kg >= min_kg * 3:
-        score += 15
-        notes.append(f"Est. {monthly_kg:.0f} kg/mo — comfortably above the {min_kg} kg minimum")
-    elif monthly_kg >= min_kg:
-        score += 5
-        notes.append(f"Est. {monthly_kg:.0f} kg/mo — meets the {min_kg} kg minimum")
-    else:
-        score -= 20
-        notes.append(f"Est. {monthly_kg:.0f} kg/mo — BELOW the {min_kg} kg minimum order")
-
     # Geographic efficiency.
     city = (lead.city or "").strip().lower()
     dist = CITY_DISTANCE_KM.get(city)
@@ -233,14 +250,11 @@ def score_commercial_fit(lead) -> tuple[int, list]:
         score -= 20
         notes.append(f"{dist} km from Abohar — outside efficient servicing range")
 
-    # Repeat-order potential by business model.
     div = (lead.division or "").lower()
-    if div in ("distributor", "wholesaler", "grocery", "kirana_store", "retail_chain"):
-        score += 10
-        notes.append("Reseller — recurring replenishment rather than one-off")
-    elif div in ("corporate_gifting", "gifting"):
-        score -= 5
-        notes.append("Gifting — seasonal, weaker repeat pattern")
+    repeat = _REPEAT_TRADE.get(div)
+    if repeat:
+        score += repeat
+        notes.append(f"Repeat-trade fit ({div}) — recurring demand, any quantity")
 
     return max(0, min(100, score)), notes
 

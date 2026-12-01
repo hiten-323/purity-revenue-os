@@ -205,11 +205,14 @@ _NAME_HINTS = [
      "Hotel — breakfast and guest beverage service"),
     (("restaurant", "dhaba", "kitchen", "food", "caterer", "catering"), "restaurant", 70,
      "Food service business"),
-    (("distributor", "distribution", "agencies", "agency", "traders", "trading",
-      "enterprises", "sales corporation", "sales corp", "& co", "and co"),
+    # Generic labels (enterprises, agency, & co) are not a category. A name-only
+    # match on those stays unscored until Maps or the website confirms it, so
+    # "SODHI Enterprises" cannot outrank a real office pantry.
+    (("distributor", "distribution", "traders", "trading",
+      "sales corporation", "sales corp"),
      "distributor", 75, "Distribution/trading business — resells FMCG"),
     (("wholesale", "cash and carry"), "wholesaler", 75, "Wholesale trade — bulk buyer"),
-    (("supermarket", "super store", "mart", "bazaar", "store"), "supermarket", 70,
+    (("supermarket", "super store", "mart", "bazaar"), "supermarket", 70,
      "Supermarket grocery retail"),
     (("kirana", "provision", "grocery", "hatti", "hattee", "karyana", "kiryana", "parchun"), "retail_kirana", 65,
      "Local retail shop (kirana/general store)"),

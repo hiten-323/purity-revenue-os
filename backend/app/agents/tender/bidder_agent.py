@@ -47,8 +47,8 @@ Submission Date: {datetime.utcnow().strftime('%d %b %Y')}
 1. COMMERCIAL BID (OPTIMIZED LOW-PRICE STRATEGY)
 --------------------------------------------------
 Product Description: Purity Beans Premium Gourmet Instant Coffee
-  - 100% pure coffee, spray-dried, medium roast.
-  - Zero chicory, zero artificial additives.
+  - Instant coffee. Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee.
+  - No artificial additives. Pure coffee starts at about ₹3 a cup.
   - Packaged in moisture-proof 500g bulk bags for canteen dispenser use.
 
 Required Volume: {monthly_kg:.1f} kg/month

@@ -29,7 +29,7 @@ CADENCE = [
     (0,  "intro",        "category-specific opening"),
     (3,  "nudge",        "short follow-up, new subject line"),
     (7,  "proof",        "what comparable businesses buy and why"),
-    (12, "ask",          "direct: 15-minute call or a sample"),
+    (12, "ask",          "direct: 15-minute call or the rate card"),
     (21, "breakup",      "should I close your file?"),
 ]
 MAX_TOUCHES = len(CADENCE)
@@ -121,25 +121,25 @@ def due_now(db, limit: int = 0) -> list[dict]:
                                       B2BLead.email.isnot(None)).all():
         if not may_send(l)[0]:
             continue
+        from app.services.lead_quality import LOW_FIT_BELOW
+        from app.services.opportunity_intelligence import commercial_rank
+        # coffee_buying_score gates fit. It does not rank the queue.
+        if (getattr(l, "coffee_buying_score", 0) or 0) < LOW_FIT_BELOW:
+            continue
         st = state(l, db)
         if st["active"] and st.get("ready"):
             out.append({"lead_id": l.id, "company": l.company, "city": l.city,
                         "fit": getattr(l, "coffee_buying_score", 0) or 0,
+                        "commercial_score": commercial_rank(l),
                         "category": l.division, "email": l.email,
                         "touch": st["next_touch"], "purpose": st["purpose"],
                         "touch_number": st["touches"] + 1,
                         "overdue_days": st["overdue_days"],
                         "confidence": getattr(l, "email_confidence", None)})
-    # Highest confidence first: if the daily cap bites, spend it on the
-    # contacts most likely to land rather than whoever sorted first.
-    # Fit first, then confidence, then how overdue.
-    #
-    # Sorting on confidence alone ranked "we are sure we can reach them" above
-    # "they are likely to buy", which is why three hospitals and two coworking
-    # spaces — coffee_buying_score 0 — sat ahead of a cafe scoring 95 and three
-    # hotels scoring 90. Deliverability decides IF a message can land; fit
-    # decides whether it is worth landing.
-    out.sort(key=lambda x: (-(x.get("fit") or 0),
+    # Commercial score first (final_score / opportunity_score), then
+    # confidence, then how overdue. coffee_buying_score already gated the
+    # list; ranking on it put cafes ahead of distributors and gifters.
+    out.sort(key=lambda x: (-(x.get("commercial_score") or 0),
                             -(x["confidence"] or 0),
                             -x["overdue_days"]))
     return out[:limit] if limit else out

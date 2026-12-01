@@ -226,19 +226,19 @@ export default function ApprovalInboxPage() {
           lead.phone && lead.phone_verified ? `✓ Phone verified from a named source` : null,
           lead.email && lead.email_verification_status === "VALID" ? `✓ Email verified (MX checked)` : null,
         ].filter(Boolean) as string[],
-        objective: "Book a 15-minute sample tasting meeting",
+        objective: "Book a 15-minute rate-card call",
         duration: "4 minutes",
         successProb: null,   // never measured — no fabricated win rate
         flow: {
           opening: '"Namaste, kya main {name} ji se baat kar sakta hun? Main Purity Beans coffee se bol raha hun..."',
-          discovery: '"Aap kis brand ki instant coffee sabse zyada sell karte hain? Aur kya aap 100% Pure Freeze Dried coffee sell karte hain?"',
-          objection: '"Aapka margin kam hai? Hum distributor ko 35-42% margin aur free sampling kit de rahe hain."',
+          discovery: '"Aap kis brand ki instant coffee sabse zyada sell karte hain?"',
+          objection: '"Aapka margin kam hai? Hum 25% trade + 5% cash discount on MRP (up to 30%) dete hain, direct factory rates, any quantity / no MOQ."',
           closing: '"Toh kya hum is hafte ek choti meeting ya call schedule kar sakte hain?"'
         },
         strategy: {
           objective: "Book distributor sample evaluation meeting",
           objection: "Already selling Nescafe/Bru and happy with them.",
-          recommendation: "Highlight 100% coffee (zero chicory) USP, premium glass jar appeal, and 35-42% higher distributor margin.",
+          recommendation: "Highlight the domestic terms (25% trade + 5% cash on MRP, up to 30%), glass jars, and that Ultra Blend is 80% Arabica / 20% chicory — never called pure.",
           metric: "Meeting booked & sample kit approved"
         }
       };

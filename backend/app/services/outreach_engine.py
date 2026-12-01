@@ -33,6 +33,8 @@ shown the 100 g jar rather than a "bulk pack" that does not exist.
 from __future__ import annotations
 from dataclasses import dataclass, field
 
+from app.services.b2b_terms import DOMESTIC_B2B_TERMS, buyer_offer_block, sample_offer_allowed
+
 # The real catalogue — Purity Beans Product Catalogue 2026, "The Full Range at a
 # Glance". Four blends, two pack sizes each, every one in a food-grade glass jar.
 # Prices here are MRP from that table.
@@ -54,24 +56,29 @@ class Sku:
     mrp_100: int
 
     def line(self, pack: str = "both") -> str:
+        # Pack size only. Rupee MRPs are not buyer-facing; the shared terms
+        # name the discount on MRP without quoting a shelf price.
         if pack == "100":
-            return f"{self.name} ({self.kind}, {self.process}) — 100 g glass jar, MRP Rs {self.mrp_100}"
-        if pack == "50":
-            return f"{self.name} ({self.kind}, {self.process}) — 50 g glass jar, MRP Rs {self.mrp_50}"
-        return (f"{self.name} ({self.kind}, {self.process}) — 50 g Rs {self.mrp_50} / "
-                f"100 g Rs {self.mrp_100}, glass jar")
+            size = "100 g glass jar"
+        elif pack == "50":
+            size = "50 g glass jar"
+        else:
+            size = "50 g and 100 g glass jars"
+        return f"{self.name} ({self.kind}, {self.process}) — {size}"
 
 
 SKUS = {
-    "ultra_blend": Sku("Ultra Blend", "signature", "agglomerated", 209, 309),
-    "bold":        Sku("Bold", "100% pure coffee", "agglomerated", 239, 369),
+    "ultra_blend": Sku("Ultra Blend", "80% Arabica / 20% chicory blend", "agglomerated", 209, 309),
+    "bold":        Sku("Bold", "pure coffee", "agglomerated", 239, 369),
     "purista":     Sku("Purista", "robusta", "freeze-dried", 319, 509),
     "purica":      Sku("Purica", "arabica", "freeze-dried", 329, 559),
 }
 
-# Verified claims from the catalogue, usable in any draft.
+# Verified claims. Ultra Blend is a chicory blend and is never called pure.
 CLAIMS = {
-    "no_chicory": "Most Indian instant coffee carries 40–60% chicory filler. Ours is only coffee.",
+    "ultra_blend": "Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee.",
+    "pure_cup": "Pure coffee starts at about ₹3 a cup.",
+    "variety_box": "The Variety Box starter pack is ₹877 and is not a sample.",
     "glass": "Sealed in a lead-free, food-grade glass jar — recyclable, not plastic.",
     "shelf": "Two-year shelf life.",
     "dissolve": "Dissolves in about 30 seconds in hot, cold or milk.",
@@ -108,21 +115,21 @@ PITCHES: dict[str, Pitch] = {
     "modern_trade": Pitch(
         "Modern Trade",
         "We understand {company} manages high-visibility retail premises where premium assortments and reliable stock levels drive customer loyalty.",
-        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "Clean label: 100% coffee, zero chicory", "Eye-catching packaging designed for premium shelf appeal"],
+        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "25% trade + 5% cash discount on MRP (up to 30%), direct factory rates", "Eye-catching packaging designed for premium shelf appeal"],
         ["purica", "purista", "bold"],
         "Shall we share our commercial catalog for modern retail channels?",
         forbid=["employee pantry"]),
     "supermarket": Pitch(
         "Supermarket",
         "We understand {company} operates premium supermarket operations with high FMCG product rotation.",
-        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "Clean label: 100% coffee, zero chicory", "Eye-catching packaging designed for premium shelf appeal"],
+        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "25% trade + 5% cash discount on MRP (up to 30%), direct factory rates", "Eye-catching packaging designed for premium shelf appeal"],
         ["purica", "purista", "bold"],
         "Shall we share our commercial catalog for modern retail channels?",
         forbid=["employee pantry"]),
     "grocery_chain": Pitch(
         "Grocery Chain",
         "We understand {company} manages grocery chains where high retail shelf velocity is key.",
-        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "Clean label: 100% coffee, zero chicory", "Eye-catching packaging designed for premium shelf appeal"],
+        ["Attractive margins on premium freeze-dried glass jars", "Uniform MRP across all channels protects your retail price", "25% trade + 5% cash discount on MRP (up to 30%), direct factory rates", "Eye-catching packaging designed for premium shelf appeal"],
         ["purica", "purista", "bold"],
         "Shall we share our commercial catalog for modern retail channels?",
         forbid=["employee pantry"]),
@@ -138,54 +145,54 @@ PITCHES: dict[str, Pitch] = {
         "We understand {company} provides workspace facilities where quality coffee drives employee energy.",
         ["Direct contract pricing", "Pantry dispensing optimization", "Reliable delivery"],
         ["bold", "ultra_blend"],
-        "Shall I send sample kits?",
+        "Shall I send the rate card?",
         forbid=["retail shelf", "trade margins"]),
     "office_pantry": Pitch(
         "Office Pantry",
         "We understand {company} coordinates workplace refreshment solutions where consistent quality and simple procurement keep employees satisfied.",
-        ["Direct institutional pricing for office volumes", "Scheduled dispatch so your pantry is never out of stock", "100% pure coffee — zero chicory filler for a clean taste"],
+        ["Direct institutional pricing for office volumes", "Scheduled dispatch so your pantry is never out of stock", "25% trade + 5% cash discount on MRP (up to 30%), any quantity / no MOQ"],
         ["purica", "purista", "bold"],
-        "Would you like office pantry sample kits for your admin team to try?",
+        "Would you like the rate card for your admin team?",
         forbid=["retail shelf", "trade margins"]),
     "manufacturing": Pitch(
         "Manufacturing",
         "We understand {company} operates manufacturing facilities where canteen/staff pantry refreshments keep the workforce productive.",
-        ["Direct contract supply with GST invoicing", "100% pure coffee, zero chicory", "Pace and delivery commitments you can rely on"],
+        ["Direct contract supply with GST invoicing", "direct factory rates, any quantity / no MOQ", "Pace and delivery commitments you can rely on"],
         ["bold", "ultra_blend"],
         "Shall I send volume pricing for canteen procurement?",
         forbid=["retail shelf", "trade margins"]),
     "facility_management": Pitch(
         "Facility Management",
         "We understand {company} provides client facility management services where pantry and refreshment operations require consistent partners.",
-        ["Aggregated contract rates for multi-site supply", "Reliable logistics and delivery tracking", "High-quality pure coffee to elevate client canteens"],
+        ["Aggregated contract rates for multi-site supply", "Reliable logistics and delivery tracking", "Instant coffee for client canteens"],
         ["purista", "bold"],
         "Shall we set up a brief call to discuss corporate client terms?",
         forbid=["retail shelf", "premium glass"]),
     "hotel": Pitch(
         "Hotel",
         "We understand {company} runs premium hospitality spaces where beverage quality matters.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["ultra_blend", "purista"],
         "Shall I send the range?",
         forbid=["retail shelf", "employee pantry"]),
     "restaurant": Pitch(
         "Restaurant",
         "We understand {company} operates premium food service venues.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["ultra_blend", "purista"],
         "Shall I send the range?",
         forbid=["retail shelf", "employee pantry"]),
     "cafe": Pitch(
         "Cafe",
         "We understand {company} operates cafe operations where taste consistency is key.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["ultra_blend", "purista"],
-        "Would you like to try a sample before deciding anything?",
+        "Would you like the rate card before deciding anything?",
         forbid=["retail shelf", "employee pantry"]),
     "hospital": Pitch(
         "Hospital",
         "We understand {company} coordinates canteen refreshments for staff and patients.",
-        ["Bulk institutional rates", "100% pure coffee, zero chicory", "Consistent dispatch"],
+        ["Bulk institutional rates", "direct factory rates, any quantity / no MOQ", "Consistent dispatch"],
         ["bold", "ultra_blend"],
         "Shall I send pricing?",
         forbid=["retail shelf", "premium glass"]),
@@ -213,7 +220,7 @@ PITCHES: dict[str, Pitch] = {
     "corporate_gifting": Pitch(
         "Corporate Gifting",
         "We understand {company} curates gifts where product quality is the point.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["ultra_blend", "purista"],
         "Shall I send the range?",
         forbid=["employee pantry", "shelf space"]),
@@ -234,21 +241,21 @@ PITCHES: dict[str, Pitch] = {
     "institutional_buyer": Pitch(
         "Institutional Buyer",
         "We understand {company} procures volume consumables against structured buyer specifications.",
-        ["GST invoicing with competitive bulk pricing", "100% pure coffee without chicory filler", "Consistent delivery against procurement contracts"],
+        ["GST invoicing with competitive bulk pricing", "direct factory rates, any quantity / no MOQ", "Consistent delivery against procurement contracts"],
         ["bold", "ultra_blend"],
         "Can we register as a vendor and send a quote against your monthly requirements?",
         forbid=["retail shelf", "premium glass"]),
     "needs_reclassification": Pitch(
         "General Wholesale",
         "We understand {company} values quality beverages and reliable partners.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["bold", "purica"],
         "Shall I send some information regarding our wholesale range?",
         forbid=["employee pantry", "shelf space"]),
     "unknown": Pitch(
         "General Wholesale",
         "We understand {company} values quality beverages and reliable partners.",
-        ["Premium freeze-dried coffee", "100% coffee, no chicory", "Volume pricing"],
+        ["Premium freeze-dried coffee", "published domestic trade terms", "Volume pricing"],
         ["bold", "purica"],
         "Shall I send some information regarding our wholesale range?",
         forbid=["employee pantry", "shelf space"]),
@@ -317,8 +324,8 @@ def choose_stage(sent_count: int, replied: bool, days_since_last: int | None) ->
 _ANGLE = {
     "followup_1": "Since coffee is bought again every few weeks, it tends to be judged on "
                   "repeat demand rather than a single order.",
-    "followup_2": "If it helps, we can start with a sample so nothing is committed before "
-                  "you have tasted it.",
+    "followup_2": "If it helps, I can send the rate card so you can see the terms "
+                  "before anything is committed.",
     "founder_note": "I will stop writing after this — if it is ever useful, my number is below.",
 }
 
@@ -396,7 +403,8 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
             "",
             f"{why_line} {prop_line}",
             "",
-            "Purity Beans is a premium instant coffee brand of Pure Pantry Provisions. We offer a portfolio of premium freeze-dried and agglomerated instant coffees, all crafted with 100% purity — zero chicory, and zero artificial additives.",
+            "Purity Beans is a premium instant coffee brand of Pure Pantry Provisions.",
+            buyer_offer_block(),
             "",
             "We're FSSAI Licensed, MSME Registered, GST Compliant, with reliable PAN-India supply.",
             "",
@@ -430,13 +438,15 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
         if "economical" in all_text_lower or "budget" in all_text_lower:
             requirement_text = "Regarding your interest in our more economical options, our Ultra Blend and Bold agglomerated coffees offer excellent quality at a highly competitive price point."
         elif "freeze-dried" in all_text_lower or "premium" in all_text_lower or "arabica" in all_text_lower or "robusta" in all_text_lower:
-            requirement_text = "Regarding your interest in premium freeze-dried coffees, our Purica (100% Arabica) and Purista (100% Robusta) offer a premium cup profile comparable to fresh brew."
+            requirement_text = "Regarding your interest in premium freeze-dried coffees, Purica (arabica) and Purista (robusta) offer a premium cup profile. Pure coffee starts at about ₹3 a cup."
         elif "100g" in all_text_lower or "100 g" in all_text_lower:
             requirement_text = "Regarding your requirement for 100 g pack sizes, our full range (Purica, Purista, Bold, Ultra Blend) is available in lead-free 100 g glass jars."
         elif "margin" in all_text_lower or "commission" in all_text_lower or "distributor margin" in all_text_lower:
-            requirement_text = "Regarding your question about trade margins, we offer distributors a competitive margin of 35% to 42% on MRP, depending on volume commitments."
-        elif "sample" in all_text_lower or "try" in all_text_lower:
-            requirement_text = "We would be happy to arrange a complimentary sample kit of our range for your evaluation. Please let us know the delivery address and contact person."
+            requirement_text = f"Regarding your question about trade margins: {DOMESTIC_B2B_TERMS}."
+        elif ("sample" in all_text_lower or "need_sample" in all_text_lower) and sample_offer_allowed(
+            getattr(lead, "call_outcome_last", None) or mem.get("last_outcome")
+        ):
+            requirement_text = "You asked for a sample. Share the delivery address and a contact name, and we will arrange it."
 
         if requirement_text:
             lines += [requirement_text, ""]
@@ -459,9 +469,7 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
             for k in p.skus:
                 lines.append(f"• {SKUS[k].line(p.pack)}")
                 
-        lines += ["", "Those are the MRPs, and they are the same in every channel. Your buying "
-                      "price depends on volume — tell me roughly what you need and I will work "
-                      "it out.", ""]
+        lines += ["", DOMESTIC_B2B_TERMS + ".", ""]
 
         if stage in _ANGLE:
             lines += [_ANGLE[stage], ""]
@@ -488,7 +496,7 @@ def build_draft(lead, memory: dict | None, sent_count: int, replied: bool,
         "intro": f"Purity Beans instant coffee — {company}",
         "reply": f"Re: Purity Beans instant coffee — {company}",
         "followup_1": f"Following up — Purity Beans for {company}",
-        "followup_2": f"A sample for {company}?",
+        "followup_2": f"Rate card for {company}?",
         "founder_note": f"Last note from me — Purity Beans, {company}",
     }[stage]
 
@@ -609,7 +617,7 @@ def as_whatsapp(draft: dict, lead, mem: dict) -> str:
     if draft.get("continuity"):
         bits.append(draft["continuity"])
     bits.append("")
-    bits.append("100% coffee, zero chicory, in a glass jar:")
+    bits.append(DOMESTIC_B2B_TERMS + ".")
     for k in p.skus[:2]:
         s = SKUS[k]
         bits.append(f"• {s.name} — {'100 g' if p.pack == '100' else '50 g / 100 g'}")

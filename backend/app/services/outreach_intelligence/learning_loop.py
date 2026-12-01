@@ -135,13 +135,17 @@ def on_outreach_event(db: Session, event: OutreachEvent | dict) -> dict[str, Any
             if not agg or (agg.sample_size or 0) < MIN_EVIDENCE:
                 continue
             scope, key = "category_channel", f"{category}:{ch}"
+            # outreach_learning and outreach_lifecycle read reply_rate_pct.
+            # Writing the aggregate name "reply_rate" here meant the copy
+            # advisor never saw a learned reply rate.
+            pattern_metric = "reply_rate_pct" if metric_name == "reply_rate" else metric_name
             row = (
                 db.query(LearnedPattern)
-                .filter(LearnedPattern.scope == scope, LearnedPattern.key == key, LearnedPattern.metric == metric_name)
+                .filter(LearnedPattern.scope == scope, LearnedPattern.key == key, LearnedPattern.metric == pattern_metric)
                 .first()
             )
             if row is None:
-                row = LearnedPattern(scope=scope, key=key, metric=metric_name)
+                row = LearnedPattern(scope=scope, key=key, metric=pattern_metric)
                 db.add(row)
             row.value = float(agg.value or 0) * 100.0
             row.sample_size = int(agg.sample_size or 0)

@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database.database import Base
 from app.models.models import B2BLead
-from app.services.smart_outreach import OutreachProfile, OutreachTouch, _contactable_first
+from app.services.smart_outreach import OutreachProfile, OutreachTouch, select_candidates
 
 
 def _db():
@@ -28,13 +28,7 @@ def _db():
 
 def _ordered(db, limit=50):
     """The candidate ordering run_cycle uses, without executing anything."""
-    return (
-        db.query(B2BLead)
-        .order_by(_contactable_first(), B2BLead.coffee_buying_score.desc().nullslast(),
-                  B2BLead.score.desc(), B2BLead.id.asc())
-        .limit(limit)
-        .all()
-    )
+    return select_candidates(db, limit=limit)
 
 
 def test_a_reachable_lead_outranks_a_better_fitting_unreachable_one():
@@ -43,9 +37,9 @@ def test_a_reachable_lead_outranks_a_better_fitting_unreachable_one():
     db = _db()
     for i in range(30):
         db.add(B2BLead(company=f"High Fit No Address {i}", coffee_buying_score=95,
-                       email=f"buyer{i}@example.in", email_trust="PURGED"))
-    db.add(B2BLead(company="Low Fit But Sendable", coffee_buying_score=0,
-                   email="owner@sendable.in", email_trust="VERIFIED", email_confidence=80))
+                       final_score=99, email=f"buyer{i}@example.in", email_trust="PURGED"))
+    db.add(B2BLead(company="Low Fit But Sendable", coffee_buying_score=45,
+                   final_score=10, email="owner@sendable.in", email_trust="VERIFIED", email_confidence=80))
     db.commit()
 
     first = _ordered(db)[0]
@@ -59,24 +53,24 @@ def test_whatsapp_consent_counts_as_reachable_too():
     for i in range(10):
         db.add(B2BLead(company=f"High Fit {i}", coffee_buying_score=95,
                        email=f"x{i}@example.in", email_trust="DISCOVERED"))
-    db.add(B2BLead(company="WhatsApp Opted In", coffee_buying_score=0,
+    db.add(B2BLead(company="WhatsApp Opted In", coffee_buying_score=45,
                    whatsapp_number="9876500001", consent_status="EXPLICIT"))
     db.commit()
 
     assert _ordered(db)[0].company == "WhatsApp Opted In"
 
 
-def test_fit_still_orders_within_the_reachable_group():
-    """Contactability decides who is looked at; fit still decides the order
-    among them, so the best opportunity is still worked first."""
+def test_commercial_score_orders_within_the_reachable_group():
+    """Contactability decides who is looked at. Among them, final_score
+    ranks the queue — a distributor outranks a higher cafe-fit lead."""
     db = _db()
-    db.add(B2BLead(company="Reachable Cafe", coffee_buying_score=95,
+    db.add(B2BLead(company="Reachable Cafe", coffee_buying_score=95, final_score=20,
                    email="cafe@example.in", email_trust="VERIFIED", email_confidence=80))
-    db.add(B2BLead(company="Reachable Office", coffee_buying_score=45,
-                   email="office@example.in", email_trust="VERIFIED", email_confidence=80))
+    db.add(B2BLead(company="Reachable Distributor", coffee_buying_score=70, final_score=90,
+                   email="dist@example.in", email_trust="VERIFIED", email_confidence=80))
     db.commit()
 
-    assert [l.company for l in _ordered(db)][:2] == ["Reachable Cafe", "Reachable Office"]
+    assert [l.company for l in _ordered(db)][:2] == ["Reachable Distributor", "Reachable Cafe"]
 
 
 def test_unreachable_leads_are_ranked_not_dropped():
@@ -84,9 +78,10 @@ def test_unreachable_leads_are_ranked_not_dropped():
     becomes reachable the moment trust or consent lands, with no second list
     to keep in sync."""
     db = _db()
-    db.add(B2BLead(company="Sendable", email="a@example.in",
+    db.add(B2BLead(company="Sendable", email="a@example.in", coffee_buying_score=45,
                    email_trust="VERIFIED", email_confidence=80))
-    db.add(B2BLead(company="Not Yet", email="b@example.in", email_trust="DISCOVERED"))
+    db.add(B2BLead(company="Not Yet", email="b@example.in", coffee_buying_score=45,
+                   email_trust="DISCOVERED"))
     db.commit()
 
     assert [l.company for l in _ordered(db)] == ["Sendable", "Not Yet"]
@@ -98,7 +93,7 @@ def test_a_phone_only_lead_is_considered_contactable():
     db = _db()
     db.add(B2BLead(company="Email Only Untrusted", coffee_buying_score=95,
                    email="x@example.in", email_trust="DISCOVERED"))
-    db.add(B2BLead(company="Phone Only Cafe", coffee_buying_score=0,
+    db.add(B2BLead(company="Phone Only Cafe", coffee_buying_score=45,
                    phone="9876543210"))
     db.commit()
     assert _ordered(db)[0].company == "Phone Only Cafe"

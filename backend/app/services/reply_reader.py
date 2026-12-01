@@ -191,18 +191,18 @@ def draft_reply(lead, reply_text: str, classification: dict,
     if quoted and intent not in ("NOT_INTERESTED", "AUTO_REPLY"):
         lines += [f"You mentioned: \"{quoted[:160]}\"", ""]
 
+    from app.services.b2b_terms import DOMESTIC_B2B_TERMS, buyer_product_facts
     if intent == "PRICING" and p:
-        lines.append("Our published MRPs, the same across every channel:")
+        lines.append(DOMESTIC_B2B_TERMS + ".")
+        lines.append(buyer_product_facts())
+        lines.append("The blends most relevant to you:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
-        lines += ["", "Your buying price depends on volume — tell me roughly what "
-                      "you would need each month and I will work it out."]
     elif intent == "CATALOGUE" and p:
         lines.append("The blends most relevant to you:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
-        lines += ["", "Every pack is 100% coffee, no chicory, in a food-grade "
-                      "glass jar with a two-year shelf life."]
+        lines += ["", DOMESTIC_B2B_TERMS + ".", buyer_product_facts()]
     elif intent == "SAMPLE":
         lines += ["Could you confirm the delivery address and a contact number, "
                   "and I will send it this week?", ""]
@@ -215,9 +215,9 @@ def draft_reply(lead, reply_text: str, classification: dict,
                      else "What day and time would suit you?")
     elif intent == "EXISTING_SUPPLIER":
         sup = mem.get("current_supplier") or "your current supplier"
+        from app.services.b2b_terms import DOMESTIC_B2B_TERMS as _terms
         lines += [f"I am not asking you to move away from {sup}. If it is useful, "
-                  f"I can send a sample so you can compare on taste and on price, "
-                  f"and you decide from there.", ""]
+                  f"I can share our terms: {_terms}.", ""]
     elif intent == "LATER":
         when = mem.get("next_followup_date") or "then"
         lines += [f"I will come back to you around {when}. If anything changes "

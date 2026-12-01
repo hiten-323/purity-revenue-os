@@ -432,7 +432,7 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
         ),
         "PRIVATE_LABEL": (
             "Private-label coffee — Pure Pantry Provisions",
-            f"Hi {n},\n\nWe support private-label coffee programmes with custom packaging and B2B supply. If {company} is evaluating a coffee line, I can share our capabilities and MOQ details.\n\nWould you like the information?",
+            f"Hi {n},\n\nWe support private-label coffee programmes with custom packaging and B2B supply. If {company} is evaluating a coffee line, I can share our capabilities and the domestic terms: any quantity / no MOQ.\n\nWould you like the information?",
         ),
         "UNKNOWN": (
             "A quick coffee supply question",
@@ -460,12 +460,12 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
         proof = proofs.get(cat, f"selected {audience} use it as a reliable B2B cup")
         return (
             f"How {audience} use Purity Beans",
-            f"Hi {n},\n\nA useful datapoint for {company}: {proof}.\n\nHappy to send the catalogue or a small sample if that would help you judge it.",
+            f"Hi {n},\n\nA useful datapoint for {company}: {proof}.\n\nHappy to send the catalogue or the rate card if that would help you judge it.",
         )
     if which == "ask":
         return (
-            f"Sample or a 15-minute call — {company}?",
-            f"Hi {n},\n\nI’ll keep this direct. Would a sample, a catalogue, or a 15-minute call be useful for {company}?\n\nIf coffee isn’t a fit, a one-line “not now” is enough and I’ll close the file.",
+            f"Rate card or a 15-minute call — {company}?",
+            f"Hi {n},\n\nI’ll keep this direct. Would the rate card, a catalogue, or a 15-minute call be useful for {company}?\n\nIf coffee isn’t a fit, a one-line “not now” is enough and I’ll close the file.",
         )
     return (
         f"Should I close the file for {company}?",
@@ -495,12 +495,14 @@ def _call_followup_text(lead: B2BLead, profile: OutreachProfile) -> str:
     handles other touches, because Meta approves exact template text per
     campaign, not a channel in general.
     """
+    from app.services.b2b_terms import DOMESTIC_B2B_TERMS
     n = _name(lead)
     return (
         f"Hi {n}, Hiten here from Pure Pantry Provisions — following up on our call. "
         f"As discussed, here's a bit more on Purity Beans for {lead.company or 'your business'}: "
-        "100% coffee, zero chicory, no fillers, FSSAI licensed, PAN-India dispatch. "
-        "Happy to send a sample or set up a quick call with the founder — just let me know which."
+        f"{DOMESTIC_B2B_TERMS}. "
+        "FSSAI licensed, PAN-India dispatch. "
+        "Happy to send the rate card or set up a quick call with the founder — just let me know which."
     )
 
 
@@ -832,12 +834,12 @@ def _adapt_email_to_learning(body: str, learning: dict) -> str:
         return body
     intent = learning["learned_intent"]
     cta = {
-        "SAMPLE_REQUESTED": "If useful, I can arrange a small sample so you can evaluate it first.",
+        "SAMPLE_REQUESTED": "If useful, I can share the current domestic terms and rate card.",
         "CATALOGUE_REQUESTED": "If useful, I can send the catalogue and pack-size range.",
         "PRICING_REQUESTED": "If commercial details are useful, I can have the founder share the current terms.",
         "MEETING_REQUESTED": "If useful, we can arrange a short conversation with the founder.",
         "CALLBACK": "If useful, tell me a convenient time and the founder can follow up.",
-        "INTERESTED": "If useful, I can send the range and a sample option.",
+        "INTERESTED": "If useful, I can send the range and the rate card.",
     }.get(intent)
     if not cta:
         return body
@@ -1058,15 +1060,16 @@ def select_candidates(db: Session, limit: int = 20) -> list[B2BLead]:
          1,467 leads had a channel, the first one any channel could actually
          reach ranked 904th, and the window was 160 — so both executors
          selected zero every cycle while reporting a healthy run.
-      3. Fit orders what remains, and coffee_buying_score is the real evidence
-         (cafe 95, hotel 90, restaurant 70, kirana 65, office 45). 0 means
-         UNCLASSIFIED, not low fit, so those sort last but are never dropped.
+      3. Commercial rank orders what remains: final_score, or the intelligence
+         layer opportunity_score when final_score is unset. coffee_buying_score
+         only gates out fit-0 and low-fit leads (below LOW_FIT_BELOW). A cafe
+         at 95 does not outrank a distributor with a higher commercial score.
 
     The window is bounded (limit * SCAN_FACTOR) so a cycle cannot walk 1,800
     leads looking for work. This decides who is CONSIDERED; evaluate_next_action
     still decides who may be contacted, per lead, in the caller.
     """
-    return (
+    rows = (
         db.query(B2BLead)
         .filter(B2BLead.contact_status.notin_(["OPTED_OUT", "DO_NOT_CONTACT", "BOUNCED"]))
         .filter(B2BLead.status.notin_(["DO_NOT_CONTACT", "CLOSED_LOST", "DISQUALIFIED",
@@ -1076,11 +1079,37 @@ def select_candidates(db: Session, limit: int = 20) -> list[B2BLead]:
             | ((B2BLead.whatsapp_number.isnot(None)) & (B2BLead.whatsapp_number != ""))
             | ((B2BLead.phone.isnot(None)) & (B2BLead.phone != ""))
         )
-        .order_by(_contactable_first(), B2BLead.coffee_buying_score.desc().nullslast(),
-                  B2BLead.score.desc(), B2BLead.id.asc())
+        .filter(B2BLead.coffee_buying_score >= _low_fit_floor())
+        .order_by(_contactable_first(), B2BLead.final_score.desc().nullslast(),
+                  B2BLead.id.asc())
         .limit(max(limit, limit * SCAN_FACTOR))
         .all()
     )
+    rows.sort(key=lambda lead: (_contactable_rank(lead), -_commercial_rank(lead), lead.id or 0))
+    return rows
+
+
+def _low_fit_floor() -> int:
+    from app.services.lead_quality import LOW_FIT_BELOW
+    return LOW_FIT_BELOW
+
+
+def _commercial_rank(lead) -> int:
+    from app.services.opportunity_intelligence import commercial_rank
+    return commercial_rank(lead)
+
+
+def _contactable_rank(lead) -> int:
+    """Python twin of _contactable_first, so a re-sort cannot undo it."""
+    from app.services.trust_promoter import MAY_SEND
+    from app.services.whatsapp_sender import CONSENT_OK
+    if (getattr(lead, "email_trust", None) or "") in MAY_SEND:
+        return 0
+    if (getattr(lead, "consent_status", None) or "") in CONSENT_OK:
+        return 0
+    if (getattr(lead, "phone", None) or "").strip():
+        return 0
+    return 1
 
 
 def run_cycle(db: Session, limit: int = 20) -> dict:

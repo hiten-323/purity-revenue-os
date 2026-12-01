@@ -334,7 +334,40 @@ STATUS_TO_STAGE = {
 }
 
 
-def classify_action(d: "LeadDecision") -> Optional[dict]:
+def _ai_calling_enabled() -> bool:
+    import os
+    return os.getenv("AI_CALLING_ENABLED", "0").strip() == "1"
+
+
+def founder_call_permitted(lead) -> tuple[bool, str]:
+    """Hours, DNC, and the attempt cap. Fail closed when the record cannot be checked.
+
+    Account frequency is applied when the lead is attached to a session.
+    None of these checks are skipped when AI calling is off.
+    """
+    if lead is None or not hasattr(lead, "do_not_call"):
+        return False, "no lead record on which to check DNC, hours, and caps"
+    from app.services.business_policies import CallingPolicy
+    try:
+        ok, why = CallingPolicy.can_call(lead)
+    except AttributeError as exc:
+        return False, f"call record incomplete ({exc})"
+    if not ok:
+        return False, why
+    try:
+        from sqlalchemy.orm import object_session
+        sess = object_session(lead)
+    except Exception:
+        sess = None
+    if sess is not None:
+        from app.services.account_graph import can_contact_new
+        allowed, cap_why = can_contact_new(lead, sess)
+        if not allowed:
+            return False, cap_why
+    return True, why
+
+
+def classify_action(d: "LeadDecision", lead=None) -> Optional[dict]:
     """
     Decide the single next best action for a lead.
 
@@ -352,13 +385,31 @@ def classify_action(d: "LeadDecision") -> Optional[dict]:
     elif prog == 3 and d.days_stalled >= 3 and (d.whatsapp_number or d.phone):
         action = ("whatsapp", "Send WhatsApp Follow-up", f"Email sent {d.days_stalled}d ago, no reply", True, 3)
     elif prog == 4 and d.days_stalled >= 2 and (d.phone or d.whatsapp_number):
-        action = ("ai_call", "AI Hindi Call", f"WhatsApp sent {d.days_stalled}d ago", False, 10)
+        if _ai_calling_enabled():
+            action = ("ai_call", "AI Hindi Call", f"WhatsApp sent {d.days_stalled}d ago", False, 10)
+        else:
+            ok, why = founder_call_permitted(lead)
+            if ok:
+                action = ("founder_call", "Founder Call",
+                          f"WhatsApp sent {d.days_stalled}d ago, no reply — call inside hours",
+                          False, 15)
+            else:
+                action = ("follow_up", "Hold founder call",
+                          f"WhatsApp unanswered; founder call held: {why}",
+                          False, 0)
     elif prog in (5, 6) and d.days_stalled >= 3 and (d.phone or d.whatsapp_number):
         action = ("founder_call", "Founder Call", f"Stalled {d.days_stalled}d — personal touch needed", False, 15)
     elif prog in (7, 8):
         action = ("meeting", "Confirm Meeting", "Lead replied — lock in a time", False, 10)
     elif prog == 9:
-        action = ("sample", "Dispatch Sample", "Meeting done — ship the tasting kit", False, 15)
+        from app.services.b2b_terms import sample_offer_allowed
+        outcome = getattr(lead, "call_outcome_last", None) if lead is not None else None
+        if sample_offer_allowed(outcome):
+            action = ("sample", "Dispatch Sample", "Buyer asked for a sample", False, 15)
+        else:
+            action = ("proposal", "Send rate card",
+                      "Meeting done — send factory pricing / rate card the next day",
+                      False, 20)
     elif prog == 10 and d.days_stalled >= 2:
         action = ("proposal", "Send Proposal", f"Sample sent {d.days_stalled}d ago — follow up with pricing", False, 20)
     elif prog == 11:
@@ -522,10 +573,11 @@ def build_workspace(leads: list) -> FounderWorkspace:
     # queues — they stay in automated enrichment ("enrich" actions are counted
     # but not surfaced as founder work).
     actionable = [d for d in all_decisions if d.status not in {"ORDER_WON", "ONBOARDED", "COLD"}]
+    by_id = {getattr(lead, "id", None): lead for lead in leads}
     action_queue = []
     enriching_count = 0
     for d in sorted(actionable, key=lambda d: d.fps, reverse=True):
-        rec = classify_action(d)
+        rec = classify_action(d, lead=by_id.get(d.id))
         if not rec:
             continue
         if rec["action_type"] == "enrich":
@@ -858,7 +910,11 @@ def _gather_facts(lead, db) -> dict:
     if reps:
         last = max(reps, key=lambda e: e.occurred_at or _dt.min)
         p = last.payload or {}
-        f["reply"] = {"at": last.occurred_at, "intents": p.get("intents", []),
+        intents = list(p.get("intents") or [])
+        if p.get("intent") and p.get("intent") not in intents:
+            intents.append(p.get("intent"))
+        f["reply"] = {"at": last.occurred_at, "intents": intents,
+                      "intent": p.get("intent"),
                       "polarity": p.get("polarity"),
                       "next_action": p.get("next_action"),
                       "sla_minutes": p.get("sla_minutes"),
@@ -907,6 +963,71 @@ def _decision(action, reason, confidence, blockers, facts, audit) -> dict:
             "decided_at": _dt.utcnow()}
 
 
+_PRICE_REPLY = {"PRICING", "PRICING_REQUESTED", "PRICE_REQUEST", "SEND_PRICING"}
+_CATALOGUE_REPLY = {
+    "CATALOGUE", "CATALOGUE_REQUESTED", "CATALOGUE_REQUEST",
+    "SEND_CATALOGUE", "SEND_DETAILS",
+}
+
+
+def _hot_reply_kind(reply: dict) -> str | None:
+    tokens = set()
+    for value in (reply.get("intent"), reply.get("next_action")):
+        if value:
+            tokens.add(str(value).upper())
+    for value in reply.get("intents") or []:
+        tokens.add(str(value).upper())
+    if tokens & _PRICE_REPLY:
+        return "pricing"
+    if tokens & _CATALOGUE_REPLY:
+        return "catalogue"
+    return None
+
+
+def surface_hot_reply_draft(lead, db, kind: str):
+    """Queue a same-day approval draft with the domestic terms already filled in.
+
+    Does not send. An open hot-reply draft for this lead is reused.
+    """
+    from app.models.models import EmailDraft
+    from app.services.b2b_terms import DOMESTIC_B2B_TERMS, buyer_product_facts
+
+    follow = f"hot_reply_{kind}"
+    existing = (
+        db.query(EmailDraft)
+        .filter(
+            EmailDraft.lead_id == lead.id,
+            EmailDraft.follow_up_type == follow,
+            EmailDraft.status.in_(("DRAFT", "PENDING", "EDITED")),
+        )
+        .first()
+    )
+    if existing:
+        return existing
+    who = (getattr(lead, "contact_name", None) or "").strip() or "Sir/Madam"
+    subject = "Pricing — Purity Beans" if kind == "pricing" else "Our range — Purity Beans"
+    body = (
+        f"Dear {who},\n\n"
+        "Thank you for coming back to me.\n\n"
+        f"{DOMESTIC_B2B_TERMS}.\n\n"
+        f"{buyer_product_facts()}\n\n"
+        "Warm regards,\nHiten Jain\n"
+        "Founder | Pure Pantry Provisions\n"
+    )
+    row = EmailDraft(
+        lead_id=lead.id,
+        follow_up_type=follow,
+        subject=f"{subject} — {getattr(lead, 'company', '') or ''}".strip(),
+        body=body,
+        reason=f"Live {kind} reply — same-day approval, terms pre-filled",
+        status="PENDING",
+        recipient=getattr(lead, "email", None),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
 def evaluate_next_action(lead, db) -> dict:
     """
     The one function. action / reason / confidence / blockers / audit.
@@ -930,6 +1051,22 @@ def evaluate_next_action(lead, db) -> dict:
     if f["reply"]:
         r = f["reply"]
         audit.append(f"reply intents={r['intents']} polarity={r['polarity']}")
+        kind = _hot_reply_kind(r)
+        if kind:
+            try:
+                surface_hot_reply_draft(lead, db, kind)
+                audit.append(f"hot {kind} reply drafted for same-day approval")
+            except Exception as exc:
+                audit.append(f"hot reply draft not written ({exc.__class__.__name__})")
+            decision = _decision(
+                "DRAFT_ONLY",
+                f"live {kind} reply — rate card drafted for approval today",
+                r["confidence"] or 90, blockers, f,
+                audit + ["a reply stops the cold cadence; the draft still needs approval"],
+            )
+            decision["hot_reply"] = kind
+            decision["inbox_priority"] = "today"
+            return decision
         act = "FOUNDER_REVIEW" if (r["confidence"] or 0) < 70 else "DRAFT_ONLY"
         return _decision(act,
                          f"live conversation — {r['next_action'] or 'respond'} "

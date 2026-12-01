@@ -579,21 +579,15 @@ def manual_whatsapp_queue(db, limit: int = 25, *, journal: bool = True) -> list:
         # Two asks, because these are two different businesses. A cafe buys
         # coffee to serve; a distributor buys it to resell, and the number
         # that matters to them is the trade margin, not the tasting kit.
-        if segment in ("distributor", "wholesaler"):
-            ask = (f"Are you open to adding an instant coffee line at "
-                   f"{company}? Trade margin is 28% plus 2% cash discount, "
-                   f"and I can send samples before you decide.")
-        else:
-            ask = (f"Would a free tasting kit for {company} be useful? Happy "
-                   f"to send one over and keep it to a 15-minute call after.")
+        from app.services.b2b_terms import DOMESTIC_B2B_TERMS
+        ask = (f"Are you open to Purity Beans at {company}? "
+               f"{DOMESTIC_B2B_TERMS}.")
 
         msg = (
-            f"{greeting} Hiten here from Purity Beans, Abohar.\n\n"
-            f"We supply 100% coffee -- zero chicory, no fillers -- to "
-            f"corporates, hotels and distributors across India. FSSAI "
-            f"licensed, PAN-India dispatch.\n\n"
+            f"{greeting} Hiten here from Purity Beans.\n\n"
+            f"FSSAI licensed, PAN-India dispatch.\n\n"
             f"{ask}\n\n"
-            f"Reply 1 = Sample  |  2 = Call  |  3 = Pricing\n"
+            f"Reply 1 = Rate card  |  2 = Call  |  3 = Catalogue\n"
             f"p3online.in"
         )
 
