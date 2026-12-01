@@ -5,9 +5,8 @@ V1.1 rule: the UI never hardcodes email subjects, bodies, WhatsApp messages
 or AI call scripts. Everything is served from here via GET /templates/{segment}.
 
 Formal first-touch EMAILS still come from email_sender.generate_b2b_pitch_email
-(which runs the quality gate rules); this registry provides the WhatsApp
-messages, AI Hindi call scripts, and per-segment subject lines that were
-previously duplicated in FounderActionEngine.tsx and FounderGrowthHub.tsx.
+(which runs the quality gate rules); this registry is the only source for
+WhatsApp messages, AI Hindi call scripts, and per-segment subject lines.
 """
 
 from __future__ import annotations
