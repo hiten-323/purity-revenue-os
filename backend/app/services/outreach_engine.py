@@ -116,7 +116,7 @@ Purity Beans makes instant coffee in India. Our range for caterers:
 \u2022 Bold (agglomerated): pure coffee, no chicory. A strong, consistent cup, good for large batches and milk coffee.
 \u2022 Purista (robusta, freeze-dried): pure coffee, no chicory. A rich cup for premium functions.
 \u2022 Purica (arabica, freeze-dried): pure coffee, no chicory. Smooth and aromatic for high-end events.
-\u2022 Ultra Blend (spray-dried): 80% Arabica, 20% chicory. Suits the classic South-Indian-style taste at a lower cost per cup.
+\u2022 Ultra Blend (agglomerated): 80% coffee, 20% chicory. Suits the classic South-Indian-style taste at a lower cost per cup.
 
 Why caterers use it:
 \u2022 It dissolves in about 30 seconds in hot water, cold water or milk, so your counter staff can serve fast at peak times.
@@ -125,7 +125,7 @@ Why caterers use it:
 \u2022 Also available in bulk per-kg packs, priced lower since there's no jar cost.
 \u2022 Direct factory rates: 25% trade + 5% cash discount on Purity Beans jars and jar packs. No middleman, so more of the margin goes to you, our partner.
 
-Shall I send the price list for your typical monthly or per-event quantity? You can also call or WhatsApp us on +91 90849 58495.
+Shall I send the price list for your typical monthly or per-event quantity? You can also call us on +91 90849 58495 or WhatsApp us on +91 98555 93323.
 
 Warm regards,
 Hiten Jain

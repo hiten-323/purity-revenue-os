@@ -30,7 +30,7 @@ import os
 
 SUPPRESSION_FILE = os.getenv(
     "EMAIL_SUPPRESSION_FILE", "/opt/purity-revenue-os/data/email_suppression.txt")
-STOP_TRUST = {"BOUNCED"}           # INVALID/PURGED stay per-lead in trust_promoter.may_send
+STOP_TRUST = {"BOUNCED", "PURGED"}  # 28 Nov 2026 (Hiten "pause, fix, resume"): PURGED blocks the address for every lead; INVALID stays per-lead in trust_promoter.may_send
 STOP_STATUS = {"BOUNCED", "OPTED_OUT", "DO_NOT_CONTACT"}
 BOUNCE_EVENTS = ("EMAIL_BOUNCED", "HARD_BOUNCE")
 LEAD_STOP_EVENTS = ("UNSUBSCRIBED", "DO_NOT_CONTACT", "COMPLAINT")

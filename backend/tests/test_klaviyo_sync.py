@@ -27,10 +27,11 @@ def test_e164():
 def test_full_sync_and_idempotent():
     s = Sess([R(200, {"data": {"id": "P1"}})])
     r = k.sync_lead(LEAD, session=s, sleep=lambda x: None)
-    assert r["ok"] and r["steps"] == ["profile", "wa_consent", "list:Vvfcpj", "list:R3aC2j", "event"]
+    assert r["ok"] and r["steps"] == ["profile", "wa_consent", "event"]
+    assert all("Vvfcpj" not in (url or "") and "R3aC2j" not in (url or "") for _, url, _ in s.calls)
     sub = s.calls[1][2]["data"]
     assert sub["attributes"]["profiles"]["data"][0]["attributes"]["subscriptions"]["whatsapp"]["marketing"]["consent"] == "SUBSCRIBED"
-    ev = s.calls[4][2]["data"]["attributes"]
+    ev = s.calls[2][2]["data"]["attributes"]
     assert ev["unique_id"] == "wa-optin-9001" and ev["metric"]["data"]["attributes"]["name"] == k.METRIC
     s2 = Sess([])
     assert k.sync_lead(LEAD, session=s2)["skipped"] == "already synced" and s2.calls == []
@@ -52,3 +53,10 @@ def test_no_key(monkeypatch):
 
 def test_schedule_never_raises():
     k.schedule(object())  # garbage lead: must not raise
+
+def test_explicit_lists_filter_out_stockist_and_whatsapp_subscribers():
+    s = Sess([R(200, {"data": {"id": "P1"}})])
+    r = k.sync_lead({**LEAD, "id": 9002}, session=s, sleep=lambda x: None,
+                    lists=["Vvfcpj", "R3aC2j", "custom_list_123"])
+    assert r["ok"] and r["steps"] == ["profile", "wa_consent", "list:custom_list_123", "event"]
+    assert all("Vvfcpj" not in (url or "") and "R3aC2j" not in (url or "") for _, url, _ in s.calls)

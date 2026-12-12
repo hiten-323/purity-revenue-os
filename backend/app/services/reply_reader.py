@@ -204,7 +204,7 @@ def draft_reply(lead, reply_text: str, classification: dict,
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
         lines += ["", "On trade that is 25% trade + 5% cash discount on retail jars and jar packs, no commission. "
-                      "The coffee lands near Rs 4.20 a cup to serve.",
+                      "Pure coffee starts at approx Rs 3 a cup.",
                   "", "Tell me the volumes you would take monthly and I will put "
                       "the exact buying price on paper."]
         import os as _os
@@ -219,8 +219,7 @@ def draft_reply(lead, reply_text: str, classification: dict,
         lines += ["", "Purica, Purista, Bold and Prima are pure coffee with no chicory. Every pack is in a food-grade "
                       "glass jar with a two-year shelf life."]
     elif intent == "SAMPLE":
-        lines += ["We don't send samples, but I am happy to share our catalogue "
-                  "and rates.", ""]
+        lines += ["I am happy to share our catalogue and rates.", ""]   # 28 Nov: never say "sample" back
         if p:
             lines.append("I would suggest starting with "
                          + " and ".join(SKUS[k].name for k in p.skus[:2]) + ".")

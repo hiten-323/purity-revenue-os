@@ -459,7 +459,10 @@ def test_explore_below_threshold_then_exploit(db, monkeypatch):
     rows = L.learnable_rows(db)
     pick = V.select_opener(lead_id=1, attempt=1, rows=rows, business_type="cafe")
     # 4 Nov 2026: question_first/baseline removed from rotation; e4_micro pinned.
-    assert pick["mode"] == "pinned_e4_micro_100" and pick["opener_variant"] == "e4_micro"
+    # 15 Nov 2026: 13 Nov adaptive selector restored (Hiten: adapt at 50%); with
+    # only e4_micro approved here it is the only candidate.
+    # 17 Nov 2026 22:24 IST (Hiten: "All the calls should get vrini opener"): split stopped.
+    assert pick["mode"] == "all_calls_vrini_17nov" and pick["opener_variant"] == "e4_micro"
     _results(db, 12, opener="question_first", outcome="INTERESTED")
     rows = L.learnable_rows(db)
     pick = V.select_opener(lead_id=1, attempt=1, rows=rows, business_type="cafe", eps=0.0)

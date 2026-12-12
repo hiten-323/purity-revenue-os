@@ -70,7 +70,11 @@ def get_outreach_status_alias_endpoint(hours: int = 3, limit: int = 50, db: Sess
     return get_live_outreach_status(db, hours=hours, limit=limit)
 
 
-@router.get("/outreach/status/health", operation_id="get_outreach_status_health")
+@router.get(
+    "/outreach/status/health",
+    operation_id="get_outreach_status_health",
+    dependencies=[Depends(require_outreach_status_token)],
+)
 def get_outreach_status_health_endpoint(db: Session = Depends(get_db)):
     """Read-only health check for outreach status reporting."""
     from app.services.outreach_intelligence.status import get_outreach_status_health
@@ -260,8 +264,12 @@ def _verify_shopify_hmac(body: bytes, signature: str) -> bool:
     secret = (os.getenv("SHOPIFY_WEBHOOK_SECRET", "") or "").strip()
     if not secret:
         return False
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(digest, signature or "")
+    # 7 Dec 2026 (shopify-hmac-20261207): Shopify signs webhooks with
+    # base64(HMAC-SHA256(raw body, app client secret)) in X-Shopify-Hmac-Sha256.
+    # The previous hexdigest comparison could never match a genuine delivery.
+    import base64 as _b64
+    digest = _b64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+    return hmac.compare_digest(digest.encode(), (signature or "").strip().encode())
 
 
 def _verify_vapi_secret(request: Request) -> tuple[bool, int]:
@@ -275,7 +283,7 @@ def _verify_vapi_secret(request: Request) -> tuple[bool, int]:
     ).strip()
     return hmac.compare_digest(provided, secret), 401
 
-@router.post("/webhooks/shopify/{topic}")
+@router.post("/webhooks/shopify/{topic:path}")
 async def shopify_webhook(topic: str, request: Request, background_tasks: BackgroundTasks):
     """
     Receives Shopify webhooks and routes to the appropriate AI pipeline.
@@ -340,46 +348,118 @@ def _summarise(topic: str, payload: dict) -> dict:
     return {"raw_keys": list(payload.keys())[:5]}
 
 
+
+def _match_shopify_order_to_b2b_lead(db, payload: dict):
+    """Match only a unique exact phone/email identity; never use .first() on duplicates."""
+    from app.models.models import B2BLead
+    from app.services.identity import digits_only
+
+    customer = payload.get("customer") or {}
+    shipping = payload.get("shipping_address") or {}
+    billing = payload.get("billing_address") or {}
+    phone_candidates = [
+        shipping.get("phone"), billing.get("phone"), payload.get("phone"), customer.get("phone")
+    ]
+    email_candidates = [
+        customer.get("email"), payload.get("email"), shipping.get("email"), billing.get("email")
+    ]
+    phone_suffixes = {
+        digits_only(v)[-10:] for v in phone_candidates
+        if v and len(digits_only(v)) >= 10
+    }
+    emails = {str(v).strip().lower() for v in email_candidates if v and "@" in str(v)}
+
+    if not phone_suffixes and not emails:
+        return None, "no_contact_identifier"
+
+    leads = db.query(B2BLead).all()
+    phone_matches = set()
+    email_matches = set()
+    for lead in leads:
+        lead_phone = digits_only(getattr(lead, "phone", "") or "")
+        if len(lead_phone) >= 10 and lead_phone[-10:] in phone_suffixes:
+            phone_matches.add(lead.id)
+        lead_email = (getattr(lead, "email", "") or "").strip().lower()
+        if lead_email and lead_email in emails:
+            email_matches.add(lead.id)
+
+    if len(phone_matches) > 1:
+        return None, "ambiguous_phone_match"
+    if len(email_matches) > 1:
+        return None, "ambiguous_email_match"
+    if phone_matches and email_matches and phone_matches != email_matches:
+        return None, "phone_email_conflict"
+
+    matched_ids = phone_matches or email_matches
+    if not matched_ids:
+        return None, "no_match"
+    lead_id = next(iter(matched_ids))
+    lead = next((row for row in leads if row.id == lead_id), None)
+    method = "phone+email" if phone_matches and email_matches else ("phone" if phone_matches else "email")
+    return lead, method
+
+
+def _reconcile_shopify_b2b_order(topic: str, payload: dict) -> None:
+    """Reconcile order lifecycle: created != paid; only paid evidence is a conversion."""
+    from app.database.database import SessionLocal
+    from app.services.contact_coordinator import (
+        handle_order_created_event, handle_order_cancelled_event, handle_purchase_event,
+    )
+
+    db = SessionLocal()
+    try:
+        lead, match_method = _match_shopify_order_to_b2b_lead(db, payload)
+        if not lead:
+            _log_event("b2b_order_match_skipped", payload.get("id"), match_method)
+            return
+
+        order_num = str(payload.get("name") or payload.get("id"))
+        amount = float(payload.get("total_price") or 0.0)
+        financial_status = str(payload.get("financial_status") or "unknown").lower()
+
+        if topic == "orders/cancelled" or payload.get("cancelled_at"):
+            changed = handle_order_cancelled_event(
+                lead.id, order_id=order_num, amount=amount,
+                financial_status=financial_status, db=db,
+            )
+            outcome = "b2b_order_cancelled"
+        elif topic == "orders/paid" or financial_status == "paid":
+            changed = handle_purchase_event(
+                lead.id, order_id=order_num, amount=amount, db=db,
+                source="shopify_paid_webhook", financial_status="paid",
+                currency=str(payload.get("currency") or payload.get("presentment_currency") or "INR"),
+            )
+            outcome = "b2b_order_paid"
+        elif topic == "orders/create":
+            changed = handle_order_created_event(
+                lead.id, order_id=order_num, amount=amount,
+                financial_status=financial_status, db=db,
+            )
+            outcome = "b2b_order_pending_payment"
+        else:
+            return
+
+        _log_event(outcome, payload.get("id"),
+                   f"lead={lead.id},match={match_method},touches={changed},financial_status={financial_status}")
+    except Exception as exc:
+        _log.error("Failed to reconcile Shopify order %s (%s): %s",
+                   payload.get("id"), topic, exc)
+    finally:
+        db.close()
+
+
 async def _route_shopify_event(topic: str, payload: dict):
     """Background handler — connects Shopify live events directly to Sarvam Voice Agents."""
     if topic == "orders/create":
         _log_event("order_created", payload.get("id"), payload.get("total_price"))
 
-        # Stop acquisition follow-up if buyer matches an active B2B lead
-        try:
-            from app.database.database import SessionLocal
-            from app.models.models import B2BLead
-            from app.services.contact_coordinator import handle_purchase_event
-            from app.services.identity import digits_only
-
-            shipping = payload.get("shipping_address") or payload.get("billing_address") or {}
-            raw_phone = shipping.get("phone") or payload.get("phone") or (payload.get("customer") or {}).get("phone") or ""
-            phone_clean = digits_only(raw_phone)[-10:] if raw_phone else ""
-            email = ((payload.get("customer") or {}).get("email") or payload.get("email") or "").strip().lower()
-
-            db_sess = SessionLocal()
-            try:
-                lead = None
-                if phone_clean and len(phone_clean) >= 10:
-                    lead = db_sess.query(B2BLead).filter(B2BLead.phone.like(f"%{phone_clean}")).first()
-                if not lead and email:
-                    lead = db_sess.query(B2BLead).filter(B2BLead.email.ilike(email)).first()
-
-                if lead:
-                    order_num = str(payload.get("name") or payload.get("id"))
-                    order_amt = float(payload.get("total_price") or 0.0)
-                    cancelled = handle_purchase_event(lead.id, order_id=order_num, amount=order_amt, db=db_sess)
-                    db_sess.commit()
-                    _log_event("b2b_order_converted", payload.get("id"), f"lead={lead.id}, cancelled_touches={cancelled}")
-            finally:
-                db_sess.close()
-        except Exception as e:
-            _log.error("Failed to reconcile B2B purchase event for order %s: %s", payload.get("id"), e)
+        # Reconcile B2B purchase state without treating unpaid orders as conversions.
+        _reconcile_shopify_b2b_order("orders/create", payload)
 
         # Check if Cash on Delivery (COD) order
         gateways = [str(g).lower() for g in payload.get("payment_gateway_names", [])]
         is_cod = any("cod" in g or "cash on delivery" in g for g in gateways)
-        if is_cod and not payload.get("cancelled_at"):
+        if is_cod and not payload.get("cancelled_at") and str(payload.get("financial_status") or "").lower() != "paid":
             try:
                 import httpx
                 shipping = payload.get("shipping_address") or payload.get("billing_address") or {}
@@ -393,7 +473,7 @@ async def _route_shopify_event(topic: str, payload: dict):
 
                 if phone:
                     async with httpx.AsyncClient(timeout=10.0) as client:
-                        await client.post(
+                        response = await client.post(
                             "http://127.0.0.1:3104/calls/dispatch",
                             headers={"X-COD-Tool-Secret": secret, "Content-Type": "application/json"},
                             json={
@@ -412,45 +492,27 @@ async def _route_shopify_event(topic: str, payload: dict):
                                 "idempotencyKey": f"cod-{payload.get('id')}",
                             }
                         )
-                    _log_event("sarvam_cod_call_enqueued", payload.get("id"), phone)
+                    if response.status_code >= 400:
+                        _log_event("sarvam_cod_call_blocked", payload.get("id"), f"http={response.status_code}")
+                    else:
+                        _log_event("sarvam_cod_call_enqueued", payload.get("id"), "accepted")
             except Exception as e:
                 print(f"[Shopify→Sarvam] Failed to enqueue COD verification: {e}")
 
+    elif topic in ("orders/paid", "orders/updated", "orders/cancelled"):
+        _log_event("order_status_changed", payload.get("id"), payload.get("financial_status"))
+        _reconcile_shopify_b2b_order(topic, payload)
+
     elif topic in ("checkouts/create", "checkouts/update"):
         if not payload.get("completed_at") and payload.get("abandoned_checkout_url"):
-            _log_event("cart_abandoned", payload.get("id"), payload.get("total_price"))
-            try:
-                import httpx
-                shipping = payload.get("shipping_address") or payload.get("billing_address") or {}
-                phone = shipping.get("phone") or payload.get("phone") or ""
-                customer_name = shipping.get("first_name") or (payload.get("customer") or {}).get("first_name") or "there"
-                items = ", ".join([item.get("title", "") for item in payload.get("line_items", [])[:2]])
-                total = str(payload.get("total_price", "0.00"))
-                secret = os.getenv("LIVEKIT_TOOL_SECRET") or os.getenv("NURAVEDA_TOOL_SECRET", "")  # 3 Nov 2026: secret lives in .env only
-
-                if phone:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        await client.post(
-                            "http://127.0.0.1:3104/calls/dispatch",
-                            headers={"X-COD-Tool-Secret": secret, "Content-Type": "application/json"},
-                            json={
-                                "profile": "abandoned-cart",
-                                "phone": phone,
-                                "lang": "hi-IN",
-                                "payload": {
-                                    "checkout_id": str(payload.get("id")),
-                                    "customer_name": customer_name,
-                                    "cart_items": items,
-                                    "total_price": total,
-                                    "recovery_url": payload.get("abandoned_checkout_url", ""),
-                                    "coupon_code": "PURE10",
-                                },
-                                "idempotencyKey": f"cart-{payload.get('id')}",
-                            }
-                        )
-                    _log_event("sarvam_cart_call_enqueued", payload.get("id"), phone)
-            except Exception as e:
-                print(f"[Shopify→Sarvam] Failed to enqueue cart recovery: {e}")
+            # Do not call immediately on checkout creation/update. The dedicated
+            # recovery daemon waits ABANDON_MIN_MINUTES, rechecks for an order,
+            # enforces Sunday/DND/caps, and requires explicit marketing consent.
+            _log_event(
+                "cart_abandoned_deferred",
+                payload.get("id"),
+                "delayed recovery daemon owns this checkout; immediate voice dispatch disabled",
+            )
 
     elif topic == "customers/create":
         _log_event("new_customer", payload.get("id"), payload.get("email"))
@@ -10928,10 +10990,10 @@ def health_probe(db: Session = Depends(get_db)):
     except Exception as e:
         checks["ops_error"] = f"{e.__class__.__name__}: {e}"[:100]
 
+    # Public liveness probe exposes only a coarse result. Detailed DB,
+    # worker-heartbeat, queue-age, gate and commit metadata stay internal.
     body = {
         "status": "healthy" if ok else "unhealthy",
-        "commit": _BOOT_COMMIT,
-        "checks": checks,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
     return JSONResponse(body, status_code=200 if ok else 503)

@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """Lifecycle intent + decision safety (no network, no live sends)."""
 from datetime import datetime
 
@@ -56,5 +57,8 @@ def test_horeca_subject_interpolates_company():
         category = "HORECA"
 
     subject, body = render_email(L(), P(), 1)
-    assert "Cafe Mocha" in subject
-    assert "{company}" not in subject
+    # Hiten 10:24 PM IST 16 Nov 2026 (CRO card t112s540): domestic intro subjects carry no business name;
+    # the company still interpolates in the body.
+    assert subject == "Direct factory rates (25% trade + 5% cash): Purity Beans instant coffee"
+    assert "{company}" not in subject and "{company}" not in body
+    assert "Cafe Mocha" in body

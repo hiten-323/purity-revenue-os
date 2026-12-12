@@ -95,7 +95,21 @@ def idempotency_key(lead) -> str:
     Both services dedupe on a caller-supplied key, so an unstable one turns a
     retry into a second phone ringing in the same shop.
     """
-    return f"purity-lead-{getattr(lead, 'id', 'x')}-{date.today():%Y%m%d}"
+    key = f"purity-lead-{getattr(lead, 'id', 'x')}-{date.today():%Y%m%d}"
+    # 23 Nov 2026 (Hiten: "3 a day: 1 morning, 1 afternoon, 1 evening"): the
+    # category-day retry policy allows one dial per slot, so the afternoon and
+    # evening slots get their own key (the morning key is unchanged). Still one
+    # ring per lead per slot; the per-lead gates decide whether a slot is used.
+    try:
+        from datetime import datetime as _dt
+        from app.services import cold_retry_policy as _crp
+        if _crp.enabled():
+            _slot = _crp.slot_of(_crp.to_ist(_dt.utcnow()))
+            if _slot:
+                key += f"-s{_slot}"
+    except Exception:  # noqa: BLE001 - keep the per-day key
+        pass
+    return key
 
 
 def _flag(name: str, default: str = "0") -> bool:
@@ -170,6 +184,13 @@ def place_call(lead, *, context: dict[str, Any] | None = None,
     if callback_requested:
         callback_text = (getattr(lead, "founder_callback_window", "") or "").strip()
         callback_at = _pipeline.parse_callback_datetime(callback_text, now=now_utc) if callback_text else None
+        if callback_at is None and callback_text:
+            try:
+                from app.services.call_intelligence import named_callback_slot as _ncs
+                if _ncs.enabled():
+                    callback_at = _ncs.due_at(callback_text, now=now_utc)
+            except Exception:
+                callback_at = callback_at
         if callback_at is None:
             return CallResult(placed=False, error=(
                 "CALLBACK_TIME_UNCONFIRMED: exact callback date/time missing or ambiguous; human clarification required"
@@ -208,14 +229,14 @@ def place_call(lead, *, context: dict[str, Any] | None = None,
     if suppressed:
         return CallResult(placed=False, error=f"SUPPRESSED: {sup_why}")
 
+    phone = (getattr(lead, "phone", "") or "").strip()
+    if not phone:
+        return CallResult(placed=False, error="no phone on record")
+
     name = active()
     ok, detail = config_status()
     if not ok:
         return CallResult(placed=False, error=detail)
-
-    phone = (getattr(lead, "phone", "") or "").strip()
-    if not phone:
-        return CallResult(placed=False, error="no phone on record")
     # 3 Nov 2026 fix 2 (Hiten 11:49 IST): the final dial chokepoint refuses a
     # blocked phone_trust too (incl. QUARANTINED shared directory numbers), so
     # no caller that skips may_place_ai_call can ring one.
@@ -250,6 +271,15 @@ def place_call(lead, *, context: dict[str, Any] | None = None,
         # The sidecar needs it to preserve the exact-callback exception.
         # 3 Nov 2026 dial-guard fix: only a callback due NOW lifts the sidecar's window.
         "explicit_callback": bool(_pipeline.explicit_callback_due(lead)[0]),
+        # 7 Dec 2026: sidecar Sunday 11:00-18:00 window is only for retries/follow-ups/callbacks, never a first cold dial.
+        "sunday_ok": bool(
+            _pipeline.explicit_callback_due(lead)[0]
+            or (getattr(lead, "ai_call_count", 0) or 0) > 0
+            or getattr(lead, "last_call_date", None)
+            or (getattr(lead, "outreach_stage", None) in (
+                "AI_NO_ANSWER", "AI_CALL_ATTEMPTED", "WHATSAPP_SENT", "CATALOGUE_SENT_EMAIL",
+                "AI_CALLBACK_REQUESTED"))
+        ),
     }
     # Every dial must carry the disclosed opening. Call sites that omit it
     # (e.g. an early personal_test) used to hit a long Hindi profile fallback
@@ -258,12 +288,40 @@ def place_call(lead, *, context: dict[str, Any] | None = None,
         from app.services import founder_call_pipeline as pipeline
         ctx["opening"] = pipeline.opening_for(lead)
 
+    # 3 Dec 2026 (Hiten t830u): a due catalogue follow-up call carries its own
+    # disclosed opening + follow-up script (call_mode=catalogue_followup). Adds
+    # context only; every gate above and below still runs. Kill switch:
+    # AI_CATALOGUE_FOLLOWUP_ENABLED=0 -> {} (normal context unchanged).
+    try:
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        _cfc_ctx = _cfc.dispatch_context(db, lead, now=now_utc)
+    except Exception:  # noqa: BLE001
+        _cfc_ctx = {}
+    if _cfc_ctx:
+        ctx.update(_cfc_ctx)
+
     from app.services.outbound_cohort import call_refusal
     refused = call_refusal(lead, db)
     if refused:
         return CallResult(placed=False, error=refused)
 
+    # 18 Nov 2026 TA-12 (Hiten "Do all 5", plan step 5): dispatch-time warm-only
+    # gate, the last refusal before the provider. A cold lead (no opt-in/consent,
+    # reply or requested callback) or a founder-owned lead is never dialled by
+    # the AI caller. Only ever refuses; every check above still runs first.
+    # Kill switch: AI_CALL_WARM_ONLY=0 / warm_call_policy.WARM_ONLY_DEFAULT.
+    from app.services.warm_call_policy import auto_dial_refusal as _warm_refusal
+    _wr = _warm_refusal(lead, db, now=now_utc)
+    if _wr:
+        return CallResult(placed=False, error=_wr)
+
     mod = _adapter(name)
-    return mod.place_call(phone, context=ctx, dry_run=dry_run,
-                          idempotency_key=idempotency_key(lead),
-                          scheduled_at=scheduled_at)
+    result = mod.place_call(phone, context=ctx, dry_run=dry_run,
+                            idempotency_key=idempotency_key(lead),
+                            scheduled_at=scheduled_at)
+    if _cfc_ctx and getattr(result, "placed", False):
+        try:
+            lead._catalogue_followup_dial = True
+        except Exception:  # noqa: BLE001
+            pass
+    return result

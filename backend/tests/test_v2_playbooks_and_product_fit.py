@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """
 Comprehensive test suite for Purity Revenue OS V2.0:
 - Product-to-Customer-Fit Recommendation Engine (product_fit_engine.py)
@@ -52,7 +53,7 @@ def test_product_fit_strong_zero_chicory_recommends_purista():
     rec = ProductFitEngine.recommend(strength_preference="strong crema", chicory_allowed=False)
     assert "Purista" in rec.primary_product
     assert rec.starter_pack_sku == "PB-GOURMET-DUO-50"
-    assert "100% Pure Coffee" in rec.blend_disclosure
+    assert "Pure Coffee, Zero Chicory" in rec.blend_disclosure and "100%" not in rec.blend_disclosure
 
 
 def test_product_fit_budget_chicory_recommends_ultra_blend():
@@ -125,7 +126,7 @@ def test_scenario_b_distributor_margin_in_copy():
     lead = MockLead()
     act = ScenarioPlaybookEngine.execute_playbook(SCENARIO_B, lead)
     assert act.target_channel == "EMAIL"
-    assert "30% margin structure" in act.suggested_copy
+    assert "25% trade discount + 5% cash discount" in act.suggested_copy and "30%" not in act.suggested_copy
 
 
 def test_scenario_f_price_objection_yield():
@@ -165,8 +166,8 @@ def test_quotation_wholesale_calculation():
     assert q.quantity_units == 24
     assert q.unit_mrp == 329.0
     assert q.gross_mrp_total == 329.0 * 24
-    assert q.base_discount_pct == 30.0
-    assert q.base_discount_amount == round(q.gross_mrp_total * 0.30, 2)
+    assert q.base_discount_pct == 25.0
+    assert q.base_discount_amount == round(q.gross_mrp_total * 0.25, 2)
     assert q.trade_discount_pct == 25.0
     assert q.trade_discount_amount == round(q.gross_mrp_total * 0.25, 2)
     assert q.cash_discount_pct == 5.0
@@ -201,7 +202,7 @@ def test_starter_pack_variety_box_disclosure():
 
 def test_starter_pack_gourmet_duo_zero_chicory():
     pack = QuotationSampleEngine.generate_starter_offer("GOURMET_DUO_MINI")
-    assert pack["price"] == 570.0
+    assert pack["price"] == 588.0
     assert "Zero Chicory" in pack["blend_disclosure"]
 
 

@@ -76,8 +76,13 @@ def test_the_dial_reaches_the_adapter(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     calls = []
-    monkeypatch.setattr(nvm, "_request",
-                        lambda m, p, payload=None: (calls.append(payload), (200, {"id": "n1"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, {"ok": True, "dispatch_mode": "live", "live": True,
+                         "dispatch_pause": {"paused": False}}
+        calls.append(payload)
+        return 200, {"id": "n1"}
+    monkeypatch.setattr(nvm, "_request", fake_request)
 
     monkeypatch.setattr("app.services.gate1_holds.provider_subscription_allows",
                         lambda phone: (True, "SUBSCRIBED"))
@@ -103,8 +108,13 @@ def test_router_passes_the_key_through(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     seen = []
-    monkeypatch.setattr(nvm, "_request",
-                        lambda m, p, payload=None: (seen.append(payload), (200, {"id": "a"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, {"ok": True, "dispatch_mode": "live", "live": True,
+                         "dispatch_pause": {"paused": False}}
+        seen.append(payload)
+        return 200, {"id": "a"}
+    monkeypatch.setattr(nvm, "_request", fake_request)
 
     monkeypatch.setattr("app.services.gate1_holds.provider_subscription_allows",
                         lambda phone: (True, "SUBSCRIBED"))

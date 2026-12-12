@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """4 Nov 2026 (Hiten via B-B OUTREACH 08:08 IST): e4_micro on 100% of dials,
 including leads that already heard it but did not answer or hung up in the
 greeting; corporate / HoReCa margin wording. Offline only - no dials."""
@@ -18,7 +19,12 @@ def test_e4_micro_repeats_when_already_used(monkeypatch):
         pick = V.select_opener(lead_id=lid, attempt=3, rows=[], business_type="grocery",
                                used_with_lead=["e4_micro"])
         assert pick["opener_variant"] == "e4_micro"
-        assert pick["mode"] == "pinned_e4_micro_100"  # 4 Nov 2026 (Hiten "stop,fix all,resume"): e4_micro pinned on 100% of dials
+        # 15 Nov 2026 (Hiten: "Yes, I asked for the opener to adapt at 50%"): the
+        # 13 Nov adaptive selector is restored; a 1.00 share config still forces
+        # e4_micro on every dial, labelled primary_arm_100.
+        # 17 Nov 2026 22:24 IST (Hiten: "All the calls should get vrini opener"):
+        # the split is stopped; every pick is the all-calls Vrini pin.
+        assert pick["mode"] == "all_calls_vrini_17nov"
 
 
 def test_e4_micro_on_every_fresh_dial(monkeypatch):
@@ -52,11 +58,11 @@ def test_corporate_margin_line_up_to_30_off():
     from app.services.founder_call_pipeline import CALL_CONSTRAINTS
     joined = " ".join(CALL_CONSTRAINTS)
     assert "below retail" not in joined
-    assert 'Corporate buyers - say "up to 30% off"' in joined
-    assert "HoReCa" in joined and joined.count("up to 30% off") >= 2
+    assert "HoReCa" in joined and "25% trade discount + 5% cash discount" in joined
+    assert "Never quote the old flat 30% discount or 'up to 30% off'" in joined
     lead = SimpleNamespace(division="corporate_office", segment="corporate", industry="", company="Acme Offices")
     if wf._segment(lead) == "corporate":
-        assert wf.margin_line(lead) == "Corporate pricing: up to 30% off."
+        assert wf.margin_line(lead) == "Direct pricing: 25% trade + 5% cash discount on Purity Beans jars and jar packs."
 
 
 def test_greeting_hangup_or_no_answer_does_not_count_as_used():

@@ -24,8 +24,9 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
-# 14 Nov 2026: aligned to the same 09:30-18:30 IST Mon-Sat control as email.
-START, END = time(9, 30), time(18, 30)
+# 14 Nov 2026, 18:37 IST (Hiten): WhatsApp auto-send ends at 19:00 IST, the
+# same end as prospect email (email_sender). Was 18:30 for a few hours that day.
+START, END = time(9, 30), time(19, 30)  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
 GAP_MIN, GAP_MAX = 5 * 60, 15 * 60
 def _no_contact_days() -> float:
     try:
@@ -75,6 +76,13 @@ def max_per_day() -> int:
 
 def in_hours(now=None) -> bool:
     n = (now or datetime.now(IST)).astimezone(IST)
+    if n.weekday() == 6:
+        # 7 Dec 2026 (Hiten 16:41 IST): Klaviyo WhatsApp pacer may run Sunday 11:00-18:00 for consent events.
+        try:
+            from app.services.business_hours import sunday_followup_open
+            return sunday_followup_open(n)
+        except Exception:  # noqa: BLE001
+            return time(11, 0) <= n.time() < time(18, 0)
     return n.weekday() <= 5 and START <= n.time() < END
 
 
@@ -194,8 +202,11 @@ def eligible(db, lead) -> tuple[bool, str]:
     ok, why = consent_check(lead)            # EXPLICIT, bound number, not REVOKED/DNC/supplier
     if not ok:
         return False, why
-    if (getattr(lead, "consent_source", "") or "") not in ("AI_CALL_WHATSAPP_REQUEST", "EMAIL_REPLY_WHATSAPP_REQUEST"):
+    if (getattr(lead, "consent_source", "") or "") not in ("AI_CALL_WHATSAPP_REQUEST", "EMAIL_REPLY_WHATSAPP_REQUEST", "AI_CALL_NO_OBJECTION"):
         return False, "consent did not come from an authorized channel (AI call or email reply)"
+    if (getattr(lead, "consent_status", "") or "").upper() == "NO_OBJECTION" \
+            and (getattr(lead, "consent_source", "") or "") != "AI_CALL_NO_OBJECTION":
+        return False, "NO_OBJECTION status without the AI_CALL_NO_OBJECTION source"
     num = getattr(lead, "consent_phone", None) or getattr(lead, "whatsapp_number", None)
     why = number_suppressed(num)
     if why:
@@ -269,6 +280,15 @@ def not_delivered_ids(db, lead_id) -> set:
 
 
 def _gap_for(ts) -> int:
+    # 7 Dec 2026 (Hiten t875u "should not be delayed"): a short fixed gap replaces the random
+    # 5-15 minute one (WA_INSTANT_SEND=0 brings the old gap back). One send at a time stays.
+    try:
+        from app.services import whatsapp_instant
+        g = whatsapp_instant.min_gap_seconds()
+        if g is not None:
+            return g
+    except Exception:  # noqa: BLE001
+        pass
     return random.Random(int(ts.timestamp())).randint(GAP_MIN, GAP_MAX)
 
 
@@ -276,7 +296,7 @@ def slot_free(db, now=None) -> tuple[bool, str]:
     """Hours, daily cap, hourly cap and the random gap since the last WhatsApp send."""
     from app.models.models import WorkflowEvent
     if not in_hours(now):
-        return False, "outside 09:30-20:00 IST Mon-Sat"
+        return False, "outside 09:30-19:30 IST Mon-Sat (Sunday follow-up 11:00-18:00 IST)"
 
     n_local = (now or datetime.now(IST)).astimezone(IST)
     start_of_day_ist = n_local.replace(hour=0, minute=0, second=0, microsecond=0)

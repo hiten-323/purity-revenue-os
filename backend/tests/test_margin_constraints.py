@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """14 Oct constraints: distributor-only 30/35% margin, no 100%, no blanket no-chicory, 35% logged."""
 from __future__ import annotations
 from sqlalchemy.orm import sessionmaker
@@ -9,9 +10,9 @@ from app.services import founder_call_pipeline as p
 def test_constraints_text():
     t = " ".join(p.CALL_CONSTRAINTS)
     assert "100% coffee" not in t and "zero chicory" not in t.lower()
-    assert "30%" in t and "35% maximum" in t and "Never above 35%" in t
-    assert "Ultra Blend" in t and "70% coffee and 30% chicory" in t
-    assert "supermarkets, retail" in t
+    assert "25% trade discount + 5% cash discount" in t and "Never quote the old flat 30% discount" in t
+    assert "Ultra Blend" in t and "80% coffee, 20% chicory" in t
+    assert "distributors, retailers, HoReCa, gifting, wholesale" in t
 
 
 def test_35_offer_is_logged():

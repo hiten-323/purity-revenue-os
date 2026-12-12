@@ -8,7 +8,30 @@ ENABLE_EXPERIMENTAL_FEATURES = False
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.models.models import B2BLead
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _as_utc_naive(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _ist_day_start_utc_naive(now_utc: datetime | None = None) -> datetime:
+    """Return the start of the current Asia/Kolkata business day in UTC-naive form."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None:
+        now = now.replace(tzinfo=timezone.utc)
+    ist = now.astimezone(ZoneInfo("Asia/Kolkata"))
+    return ist.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+
 
 # The only action types generate_actions creates -- and therefore the only
 # ones it may delete. test_generate_actions_preserves_call_commitments pins
@@ -19,9 +42,14 @@ GENERATED_ACTION_TYPES = ("CALL_LEAD", "FOLLOWUP_SAMPLE", "SEND_PROPOSAL",
 class CRMTrackerService:
     @staticmethod
     def recalculate_lead_score_and_action(lead: B2BLead) -> None:
+        # 28 Nov 2026: a brand-new B2BLead is scored BEFORE it is flushed, so SQLAlchemy column defaults have not run and the
+        # counters are None -> TypeError on `lead.email_opens > 0` (the 6 PM lead hunt had to insert 3072-3079 directly). Default to 0.
+        for _f in ("email_opens", "email_clicks", "email_sequence_stage"):
+            if getattr(lead, _f, None) is None:
+                setattr(lead, _f, 0)
         # Initialize stage_entered_date if not present
         if not lead.stage_entered_date:
-            lead.stage_entered_date = lead.last_updated or datetime.utcnow()
+            lead.stage_entered_date = lead.last_updated or _utc_now_naive()
 
         # 1. Intent Score (max 100)
         intent_points = 0
@@ -300,7 +328,7 @@ class CRMTrackerService:
                 proposal_suggested_margin=float(data.get("proposal_suggested_margin", 0.0)),
                 proposal_discount_percent=float(data.get("proposal_discount_percent", 0.0))
             )
-            lead.last_updated = datetime.utcnow()
+            lead.last_updated = _utc_now_naive()
             CRMTrackerService.recalculate_lead_score_and_action(lead)
             db.add(lead)
         else:
@@ -336,7 +364,7 @@ class CRMTrackerService:
             if "proposal_discount_percent" in data: lead.proposal_discount_percent = float(data["proposal_discount_percent"])
             if "proposal_recommended_margin" in data: lead.proposal_recommended_margin = float(data["proposal_recommended_margin"])
             if "proposal_text" in data: lead.proposal_text = data["proposal_text"]
-            lead.last_updated = datetime.utcnow()
+            lead.last_updated = _utc_now_naive()
             CRMTrackerService.recalculate_lead_score_and_action(lead)
             
         db.commit()
@@ -353,12 +381,12 @@ class CRMTrackerService:
         status_upper = status.upper()
         if lead.status != status_upper:
             lead.status = status_upper
-            lead.stage_entered_date = datetime.utcnow()
+            lead.stage_entered_date = _utc_now_naive()
             
         if notes:
             lead.qualification_notes = notes
         CRMTrackerService.recalculate_lead_score_and_action(lead)
-        lead.last_updated = datetime.utcnow()
+        lead.last_updated = _utc_now_naive()
         db.commit()
         db.refresh(lead)
         return lead
@@ -535,15 +563,15 @@ class CRMTrackerService:
         # Days in stage / Stuck / Activity
         days_in_stage = 0
         if lead.stage_entered_date:
-            days_in_stage = (datetime.utcnow() - lead.stage_entered_date).days
+            days_in_stage = (_utc_now_naive() - _as_utc_naive(lead.stage_entered_date)).days
         else:
             if lead.last_updated:
-                days_in_stage = (datetime.utcnow() - lead.last_updated).days
+                days_in_stage = (_utc_now_naive() - _as_utc_naive(lead.last_updated)).days
         days_in_stage = max(0, days_in_stage)
         
         days_since_activity = 0
         if lead.last_updated:
-            days_since_activity = (datetime.utcnow() - lead.last_updated).days
+            days_since_activity = (_utc_now_naive() - _as_utc_naive(lead.last_updated)).days
         days_since_activity = max(0, days_since_activity)
         
         # Velocity Score
@@ -781,7 +809,8 @@ class CRMTrackerService:
         # which leads it WOULD retire and exclude them, read-only.
         _would_purge = CRMTrackerService.dead_lead_ids(db, get_cached_metrics)
         all_leads = db.query(B2BLead).all()
-        now = datetime.utcnow()
+        now = _utc_now_naive()
+        today_start_utc = _ist_day_start_utc_naive()
 
         # Re-fetch active leads (excluding COLD, DORMANT, ARCHIVED)
         active_leads = db.query(B2BLead).filter(B2BLead.status.notin_(["COLD", "DORMANT", "ARCHIVED"])).all()
@@ -795,8 +824,9 @@ class CRMTrackerService:
         for wl in won_leads:
             val = wl.estimated_value or 0.0
             updated = wl.last_updated or now
-            delta = (now - updated).days
-            if delta <= 0:
+            updated_utc = _as_utc_naive(updated)
+            delta = (now - updated_utc).days
+            if updated_utc >= today_start_utc:
                 today_rev += val
             if delta <= 7:
                 week_rev += val
@@ -1198,7 +1228,7 @@ class CRMTrackerService:
             
             days_since_purchase = 28
             if l.last_updated:
-                days_since_purchase = (datetime.utcnow() - l.last_updated).days
+                days_since_purchase = (_utc_now_naive() - _as_utc_naive(l.last_updated)).days
                 
             runout_days = max(0, int(round((bought_kg / monthly_kg) * 30 - days_since_purchase)))
             
@@ -1511,7 +1541,7 @@ class CRMTrackerService:
             elif action_type == "SEND_PROPOSAL":
                 due_days = 3
                 
-            due_date = datetime.utcnow() + timedelta(days=due_days)
+            due_date = _utc_now_naive() + timedelta(days=due_days)
             
             actions_to_score.append({
                 "lead_id": lead.id,

@@ -7,9 +7,17 @@ from zoneinfo import ZoneInfo
 from app.database.database import SessionLocal
 from app.services.email_sender import OutreachEmail, send_email
 from app.services.deliverability import check_send_allowed
+# 16 Nov 2026 (Hiten 9:14 PM IST via CRO) / 1 Dec 2026 9:02 PM IST (Hiten "Yes align"): this script's sends
+# reserve and count against the EXPORT lane (Friday 30, otherwise 0) and the combined 30 total, never DOMESTIC.
+# See app/services/export_lane.py.
+from app.services import export_lane
 LEADS='data_export/export_leads_2026-10.csv'; LOG='logs/export_send_log_2026-10.csv'
 CAT='https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf'
-DAILY_CAP=20; VERSION='export_email_v1_2026-10-21'
+DAILY_CAP=30  # 1 Dec 2026 9:02 PM IST (Hiten "Yes align"): Friday export 30 / non-Friday 0, inside the combined 30/day
+def _effective_cap():
+    return export_lane.effective_cap(DAILY_CAP)
+EFFECTIVE_CAP=_effective_cap()  # import-time snapshot only; main() re-reads _effective_cap()
+VERSION='export_email_v2_2026-11-15'  # v2: factory line (Hiten 15 Nov 8:50 PM IST)
 TZ={'UAE':('Asia/Dubai',9,18),'Saudi Arabia':('Asia/Riyadh',9,18),'Kuwait':('Asia/Kuwait',9,18),'Malaysia':('Asia/Kuala_Lumpur',9,18),'UK':('Europe/London',9,17),'USA':('America/New_York',9,17)}
 CNAME={'UAE':'the UAE','UK':'the UK','USA':'the USA'}
 SUBJ='Indian instant coffee in glass jars, distribution enquiry for {country}'
@@ -21,7 +29,7 @@ Our range:
 - Purica: pure Arabica, freeze-dried, no chicory
 - Purista: freeze-dried pure coffee, no chicory
 - Bold: pure coffee, no chicory, strong cup
-- Ultra Blend: smooth coffee-chicory blend (70:30), lower in caffeine, the traditional Indian taste at an accessible price point
+- Ultra Blend: agglomerated, 80% coffee, 20% chicory, lower in caffeine, the traditional Indian taste at an accessible price point
 
 Why it works for your customers: a premium, clean-label Indian coffee for shoppers who want to trade up from mainstream brands, plus a familiar coffee-chicory option for the South Asian household.
 
@@ -67,7 +75,8 @@ def main():
         prior=log_rows(); sent_today=sum(1 for x in prior if x['status']=='sent' and x['sent_at_ist'].startswith(today))
         attempts=sum(1 for x in prior if x['status'] in ('sent','bounced','failed') and x['sent_at_ist'].startswith(today))
         bounced=sum(1 for x in prior if x['status'] in ('bounced','failed') and x['sent_at_ist'].startswith(today))
-        if sent_today>=DAILY_CAP: print('daily cap reached',flush=True); break
+        cap=_effective_cap()
+        if sent_today>=cap: print('daily cap reached',cap,'(lower of DAILY_CAP and today\'s EXPORT lane)',flush=True); break
         if attempts and bounced/attempts>0.05: print('KILL SWITCH: bounce/fail rate',bounced,attempts,flush=True); break
         m=r['Market']; to=r['Public email'].strip(); co=r['Company'].strip()
         why=already_contacted(to,co)
@@ -82,7 +91,7 @@ def main():
             time.sleep(20)
         if not v.allowed: print('HELD',v.reason,flush=True); break
         e=OutreachEmail(to_email=to,to_name=co,company=co,subject=subj,body_text=body,lead_id=None)
-        res=send_email(e)
+        res=export_lane.send_export(e)  # reserves an EXPORT slot; released if not sent
         st='sent' if res.status=='sent' else ('held' if 'HELD' in (res.error or '') or 'business hours' in (res.error or '') else 'failed')
         append({'sent_at_ist':dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),'market':m,'company':co,'to_email':to,'subject':subj,'version':VERSION,'status':st,'detail':(res.smtp_response or res.error or '')[:200],'message_id':res.message_id or ''})
         print(dt.datetime.now().strftime('%H:%M:%S'),st,m,co,(res.smtp_response or res.error or '')[:100],flush=True)
@@ -90,5 +99,5 @@ def main():
         if st=='sent': sent+=1
         time.sleep(random.randint(60,120))
     print('done sent',sent,flush=True)
-main()
+if __name__=='__main__': main()
 

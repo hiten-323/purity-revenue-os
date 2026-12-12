@@ -60,7 +60,8 @@ FOLLOWUP_TYPES = ("warm_followup", "warm_nudge_1", "warm_nudge_2", "warm_reopen"
 OPEN = ("DRAFT", "PENDING", "EDITED", "FOUNDER_APPROVED", "QUEUED")
 PLACEHOLDER = "[[FOUNDER TO FILL: %s]]"
 # Founder ask, 29 Oct 3:13 PM IST: "tell factory rates me available with high margin oppurtunity"
-FACTORY_LINE = "We supply at factory rates, so there's a strong margin opportunity for you."
+# 15 Nov 2026 8:50 PM IST, Hiten: "direct factory rates up to thirty percent off ... increase the share to our partners."
+from app.services.email_factory_line import FACTORY_RATES_LINE as FACTORY_LINE  # noqa: E402
 
 _NOT_NOW_RX = re.compile(
     r"\b(not\s+now|later|next\s+(week|month|season|quarter|year)|after\s+(diwali|"
@@ -222,11 +223,11 @@ def margin_line(lead) -> str:
     segments get no figure."""
     seg = _segment(lead)
     if seg == "distributor":
-        return "For distributors and wholesalers the margin is up to 30% (25% trade discount + 5% cash discount)."
+        return "For distributors and wholesalers: 25% trade + 5% cash discount on Purity Beans jars and jar packs."
     if seg == "retail":
-        return "For retail the margin is 30% (25% trade discount + 5% cash discount)."
+        return "For retail: 25% trade + 5% cash discount on Purity Beans jars and jar packs."
     if seg == "corporate":
-        return "Corporate pricing: up to 30% off."
+        return "Direct pricing: 25% trade + 5% cash discount on Purity Beans jars and jar packs."
     return ""
 
 
@@ -252,8 +253,12 @@ def wording_ok(subject: str, body: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------- compose
 def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
     """One personalised follow-up from what was said on the call."""
+    from app.services.email_greeting import has_usable_business_name
     name = (getattr(lead, "contact_name", "") or "").strip().split(" ")[0] or "there"
+    named = has_usable_business_name(getattr(lead, "company", "") or "")
     company = (getattr(lead, "company", "") or "your business").strip()
+    if not named:
+        company = ""
     text = f"{summary or ''}\n{transcript or ''}"
     asked = [t for t, rx in _TOPICS.items() if rx.search(text)]
     flags = []
@@ -264,7 +269,10 @@ def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
 
     lines = []
     if stage == "followup":
-        lines.append(f"Hi {name},\n\nThank you for taking our call about Purity Beans instant coffee for {company}.")
+        if named:
+            lines.append(f"Hi {name},\n\nThank you for taking our call about Purity Beans instant coffee for {company}.")
+        else:
+            lines.append(f"Hi {name},\n\nThank you for taking our call about Purity Beans instant coffee.")
         if cls == MAYBE:
             lines.append("No need to change anything you have today. Many shops keep a second instant "
                          "coffee brand as a backup for when their usual one runs short, and Purity Beans "
@@ -280,6 +288,8 @@ def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
             flags.append("price_list_placeholder")
         if "margin" in asked or "price" in asked:
             m = margin_line(lead)
+            if m and "25% trade + 5% cash discount" in m and "25% trade + 5% cash discount" in FACTORY_LINE:   # already said by FACTORY_LINE
+                m = ""
             if m:
                 answers.append(m)
         if "moq" in asked:
@@ -291,7 +301,7 @@ def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
             flags.append("delivery_placeholder")
         if "chicory" in asked:
             answers.append("Purica, Purista, Bold and Prima are pure coffee with no chicory. "
-                           "Ultra Blend is 70% coffee and 30% chicory.")
+                           "Ultra Blend is 80% coffee, 20% chicory.")
         if answers:
             lines.append("On what you asked:\n- " + "\n- ".join(answers))
         lines.append(f"Our catalogue: {cat}")
@@ -299,8 +309,12 @@ def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
     elif stage in ("warm_nudge_1", "warm_nudge_2"):
         lines.append(f"Hi {name},\n\nJust checking whether you had a chance to look at the Purity Beans "
                      f"catalogue ({cat}).")
-        lines.append("Happy to be the backup instant coffee brand for {0}, so you are covered if your "
-                     "regular one runs short.".format(company))
+        if named:
+            lines.append("Happy to be the backup instant coffee brand for {0}, so you are covered if your "
+                         "regular one runs short.".format(company))
+        else:
+            lines.append("Happy to be the backup instant coffee brand, so you are covered if your "
+                         "regular one runs short.")
         lines.append(FACTORY_LINE)
         lines.append("A short 10-minute call whenever it suits you?")
     else:  # warm_reopen
@@ -310,10 +324,23 @@ def compose(lead, cls, *, transcript="", summary="", stage="followup") -> dict:
         lines.append(FACTORY_LINE)
         lines.append("Would a short call this week or next suit you?")
     body = "\n\n".join(lines) + "\n\n" + SIG
-    subject = {"followup": f"Purity Beans for {company}: catalogue and your questions",
-               "warm_nudge_1": f"Re: Purity Beans for {company}",
-               "warm_nudge_2": f"Re: Purity Beans for {company}",
-               "warm_reopen": f"Purity Beans for {company}: a backup coffee brand"}.get(stage, "Purity Beans")
+    if named:
+        subject = {"followup": f"Purity Beans for {company}: catalogue and your questions",
+                   "warm_nudge_1": f"Re: Purity Beans for {company}",
+                   "warm_nudge_2": f"Re: Purity Beans for {company}",
+                   "warm_reopen": f"Purity Beans for {company}: a backup coffee brand"}.get(stage, "Purity Beans")
+    else:
+        subject = {"followup": "Purity Beans: catalogue and your questions",
+                   "warm_nudge_1": "Re: Purity Beans",
+                   "warm_nudge_2": "Re: Purity Beans",
+                   "warm_reopen": "Purity Beans: a backup coffee brand"}.get(stage, "Purity Beans")
+    # 16 Nov 2026 10:08 PM IST (Hiten): domestic follow-ups -> the domestic subject, no business name.
+    # "Re: ..." nudges and export leads keep their subject (domestic_followup_subject).
+    from app.services.outreach_engine import domestic_followup_subject
+    subject = domestic_followup_subject(lead, subject)
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import apply_generic_inbox_greeting
+    body = apply_generic_inbox_greeting(getattr(lead, "email", "") or "", getattr(lead, "company", "") or "", body)
     return {"subject": subject, "body": body, "asked": asked, "flags": flags}
 
 
@@ -347,6 +374,10 @@ def create_draft(lead, db, cls, *, stage="followup", transcript="", summary="") 
             return {"channel": "none", "draft_id": None, "status": "NOT_APPROVABLE",
                     "terminal": True, "approvable": False, "why": outside}
     from app.models.models import EmailDraft
+    from app.services.email_greeting import has_usable_business_name
+    if not has_usable_business_name(getattr(lead, "company", "") or ""):
+        return {"channel": "none", "draft_id": None, "status": "SKIPPED",
+                "why": "no usable company name — will not draft until a real name is on file"}
     ftype = "warm_followup" if stage == "followup" else stage
     msg = compose(lead, cls, transcript=transcript, summary=summary, stage=stage)
     ok, why = wording_ok(msg["subject"], msg["body"])

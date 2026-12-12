@@ -195,6 +195,12 @@ _MAPS_TYPE_MAP = [
     ("real_estate_agency", "corporate_office",   40, "Office — pantry consumption"),
     ("storage",         "wholesaler",            60, "Warehouse/distribution — bulk trade"),
     ("moving_company",  "facility_management",   40, "Logistics/facilities — possible distribution"),
+    # Human-readable Google Maps categories (Places UI / scraped type labels).
+    # These were missing, so a "Gift shop" or "Corporate gift supplier" never
+    # counted as verified buying-signal evidence.
+    ("gift shop",                "corporate_gifting", 70, "Gift shop — coffee hampers / corporate gifting"),
+    ("corporate gift supplier",  "corporate_gifting", 70, "Corporate gift supplier — coffee hampers"),
+    ("gift basket store",        "corporate_gifting", 70, "Gift basket store — coffee hampers"),
 ]
 
 # Name keywords are weaker evidence than Maps types but still real signal.
@@ -244,8 +250,16 @@ def _name_hit(keyword: str, name: str) -> bool:
     The left side is deliberately NOT anchored, because Indian retail names run
     the word together — "Bigmart" and "D-Mart" are both grocery, and requiring a
     boundary before "mart" would drop them.
+
+    "gift" is the exception: the whole-word pattern gifts?\b misses gift-prefixed
+    trade names (Gifttology, Giftsmith) and the gerund "gifting". Match gift /
+    gifts / gifting / gift-prefixed tokens, but not an interior substring
+    (Significant, Magnificent, regifting).
     """
-    return re.search(rf"{re.escape(keyword)}s?\b", name) is not None
+    hay = (name or "").lower()
+    if keyword == "gift":
+        return re.search(r"\bgift", hay) is not None
+    return re.search(rf"{re.escape(keyword)}s?\b", hay) is not None
 
 
 def classify_business(maps_types: list | None, company: str, fallback_segment: str = "",

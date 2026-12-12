@@ -27,8 +27,9 @@ def isolate(tmp_path, monkeypatch):
 
 def test_hours_mon_sat_0930_1900():
     assert p.in_hours(datetime(2026, 10, 29, 9, 30, tzinfo=IST))
-    assert p.in_hours(datetime(2026, 10, 31, 20, 0, tzinfo=IST))      # Saturday
-    assert not p.in_hours(datetime(2026, 10, 29, 20, 1, tzinfo=IST))
+    assert p.in_hours(datetime(2026, 10, 31, 18, 59, tzinfo=IST))     # Saturday
+    assert not p.in_hours(datetime(2026, 10, 31, 19, 0, tzinfo=IST))  # Saturday close
+    assert not p.in_hours(datetime(2026, 10, 29, 19, 1, tzinfo=IST))
     assert not p.in_hours(datetime(2026, 10, 29, 9, 29, tzinfo=IST))
     assert not p.in_hours(datetime(2026, 11, 1, 12, 0, tzinfo=IST))   # Sunday
 
@@ -179,3 +180,51 @@ def test_email_reply_consent_is_eligible_for_whatsapp_pacer(monkeypatch):
         assert why == "eligible"
     finally:
         db.close(); engine.dispose()
+
+
+def test_active_klaviyo_sender_creates_local_ledger_for_delivery_reconciliation(monkeypatch):
+    from contextlib import nullcontext
+    from app.models.models import OutboundWhatsApp
+    from app.services import outbound_cohort
+    from app.services.whatsapp_klaviyo import SendResult
+    from tests.test_outbound_cohort_20261106 import _db, _lead
+
+    db, engine = _db()
+    try:
+        lead = _lead(db, company="Ledger Cafe", phone="+919876543210",
+                      whatsapp_number="+919876543210", consent_phone="+919876543210",
+                      consent_status="EXPLICIT", do_not_call=False,
+                      status="DISCOVERED", contact_status="CONTACTABLE")
+        draft_id = wd.create(lead.id, "pb_catalogue", {"name": "Buyer"})
+        wd.approve(draft_id, "Founder")
+
+        monkeypatch.setattr(k, "config_status", lambda: (True, "ok"))
+        monkeypatch.setattr(outbound_cohort, "whatsapp_refusal", lambda lead, db: None)
+        monkeypatch.setattr(p, "eligible", lambda db, lead: (True, "eligible"))
+        monkeypatch.setattr(p, "slot_free", lambda db: (True, "free"))
+        monkeypatch.setattr(p, "OneAtATime", nullcontext)
+        monkeypatch.setattr(k, "call_consent", lambda db, lead: (object(), "ok"))
+        monkeypatch.setattr("app.services.gate1_holds.evidence_refusal", lambda lead, db: None)
+        monkeypatch.setattr(
+            k, "emit",
+            lambda *a, **kw: SendResult(
+                "queued_to_klaviyo", "event accepted", f"pb-wa-{lead.id}-{draft_id}",
+                provider_accepted=True, delivery_confirmed=False,
+            ),
+        )
+        monkeypatch.setattr(wd, "mark_sent", lambda *a, **kw: None)
+
+        result = ws._send_via_klaviyo(lead, db, draft_id, 15.0)
+        assert result.status == "queued_to_klaviyo"
+        row = db.query(OutboundWhatsApp).filter_by(
+            whatsapp_message_id=f"pb-wa-{lead.id}-{draft_id}"
+        ).one()
+        assert row.status == "QUEUED_TO_KLAVIYO"
+        assert row.recipient == "+919876543210"
+        response = json.loads(row.whatsapp_response)
+        assert response["send_ref"] == row.whatsapp_message_id
+        assert response["lead_id"] == lead.id
+        assert response["delivery_confirmed"] is False
+    finally:
+        db.close()
+        engine.dispose()

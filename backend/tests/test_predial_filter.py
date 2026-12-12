@@ -66,4 +66,4 @@ def test_queue_builder_uses_landline_aware_rule():
     from app.services import ai_call_cycle
     src = inspect.getsource(ai_call_cycle)
     assert "is_voice_dialable_mobile(" not in src
-    assert src.count("identity.is_voice_dialable(l.phone)") == 3
+    assert src.count("identity.is_voice_dialable(l.phone)") == 7  # 2 Dec 2026: + warm follow-up tier; 3 Dec 2026: + catalogue follow-up call tier; 4 Dec 2026: + unanswered-retry tier; 4 Dec 9 PM: + warm-first list tier

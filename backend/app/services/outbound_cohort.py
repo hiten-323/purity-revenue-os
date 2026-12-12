@@ -15,6 +15,7 @@ WHATSAPP_OPT_IN_SOURCES = frozenset({
     "WHATSAPP_INBOUND",
     "EMAIL_REPLY",
     "EMAIL_REPLY_WHATSAPP_REQUEST",
+    "AI_CALL_NO_OBJECTION",  # 7 Dec 2026: WhatsApp no-objection is not a call authorization either
 })
 CALL_AUTHORIZATION_EVENT = "CALL_AUTHORIZATION_RECORDED"
 FAILED_OR_BLOCKED = frozenset({
@@ -79,7 +80,7 @@ def _cold_lead_safety_refusal(lead) -> str | None:
     status = (getattr(lead, "status", "") or "").upper()
     if status in {
         "DO_NOT_CONTACT", "CLOSED_UNRECOVERABLE", "CLOSED_LOST", "WRONG_NUMBER",
-        "BAD_NUMBER", "DISQUALIFIED", "QUARANTINED", "PAID_CONVERSION",
+        "BAD_NUMBER", "DISQUALIFIED", "QUARANTINED", "ORDER_CREATED", "PAID_CONVERSION",
     }:
         return "status=" + status
     contact = (getattr(lead, "contact_status", "") or "").upper()
@@ -96,6 +97,9 @@ def _cold_lead_safety_refusal(lead) -> str | None:
 
 
 def on_allow_list(lead) -> bool:
+    # 27 Nov 2026 (Vrini, approved by Hiten): reverted to the committed HEAD behaviour. The widened bypass
+    # (lead_source contains indiamart/b2b_portal/buy_lead/inbound/rfq, or Hot with score>=90) let fabricated
+    # harvester leads and 105+ 'inbound' leads past the allow-list.
     return getattr(lead, "id", None) in allow_list_ids()
 
 
@@ -117,35 +121,121 @@ def _digits(value) -> str:
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
+def _whatsapp_number_reverified_after_failure(db, lead, failed_at) -> bool:
+    """Founder-audited recovery path for a number previously rejected as invalid."""
+    from app.models.models import WorkflowEvent
+    current = _digits(
+        getattr(lead, "consent_phone", None)
+        or getattr(lead, "whatsapp_number", None)
+        or getattr(lead, "phone", None)
+    )
+    if not current:
+        return False
+    rows = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "WHATSAPP_NUMBER_REVERIFIED",
+    ).all()
+    for event in rows:
+        payload = _payload(event)
+        event_at = getattr(event, "occurred_at", None)
+        if not event_at:
+            continue
+        if event_at.tzinfo is not None:
+            event_at = event_at.astimezone(__import__("datetime").timezone.utc).replace(tzinfo=None)
+        if failed_at and event_at <= failed_at:
+            continue
+        recorded = _digits(payload.get("consent_phone") or payload.get("phone"))
+        evidence_hash = str(payload.get("evidence_sha256") or "")
+        verified_by = str(payload.get("verified_by") or "").strip()
+        if (
+            recorded
+            and recorded[-10:] == current[-10:]
+            and payload.get("whatsapp_active") is True
+            and verified_by
+            and len(evidence_hash) == 64
+            and all(ch in "0123456789abcdefABCDEF" for ch in evidence_hash)
+        ):
+            return True
+    return False
+
+
 def failed_or_blocked_whatsapp(lead, db) -> bool:
-    """True when this lead must not be retried, or the ledger cannot be read."""
+    """Suppress repeat failures by both lead and normalized destination number."""
     if not _queryable(db) or not getattr(lead, "id", None):
         return True
-    from app.models.models import OutboundWhatsApp
+    from datetime import datetime, timedelta, timezone
+    from app.models.models import B2BLead, OutboundWhatsApp
 
-    # 13 Nov 2026: a provider throttle (Meta 131049) or a missing provider event
-    # is transient, not a consent fact. Those rows stop blocking a retry after
-    # WA_BLOCK_COOLDOWN_HOURS (default 72). Consent/DNC blocks stay permanent.
+    current_phone = _digits(
+        getattr(lead, "consent_phone", None)
+        or getattr(lead, "whatsapp_number", None)
+        or getattr(lead, "phone", None)
+    )
+    if len(current_phone) < 10:
+        return True
+    current_suffix = current_phone[-10:]
+
     try:
-        hours = max(0, int((__import__("os").getenv("WA_BLOCK_COOLDOWN_HOURS") or "72").strip()))
+        hours = max(0, int((os.getenv("WA_BLOCK_COOLDOWN_HOURS") or "72").strip()))
     except ValueError:
         hours = 72
+    try:
+        throttle_days = max(1, int((os.getenv("WA_131049_COOLDOWN_DAYS") or "16").strip()))
+    except ValueError:
+        throttle_days = 16
 
-    q = db.query(OutboundWhatsApp.id).filter(
-        OutboundWhatsApp.lead_id == lead.id,
+    rows = db.query(OutboundWhatsApp).filter(
         OutboundWhatsApp.status.in_(tuple(FAILED_OR_BLOCKED)),
-    )
-    if hours > 0:
-        from datetime import datetime, timedelta
-        fresh = datetime.utcnow() - timedelta(hours=hours)
-        from sqlalchemy import or_, and_
-        q = q.filter(or_(
-            and_(OutboundWhatsApp.status.in_(
-                ("BLOCKED_PROVIDER_CONSENT", "BLOCKED_DNC"))),
-            and_(OutboundWhatsApp.status.in_(("FAILED", "BLOCKED_NO_PROVIDER_EVENT")),
-                 OutboundWhatsApp.created_at >= fresh),
-        ))
-    return q.first() is not None
+    ).all()
+    now = datetime.utcnow()
+    generic_fresh = now - timedelta(hours=hours)
+    throttle_fresh = now - timedelta(days=throttle_days)
+
+    for row in rows:
+        same_lead = row.lead_id == lead.id
+        row_phone = _digits(getattr(row, "recipient", None))
+        same_phone = len(row_phone) >= 10 and row_phone[-10:] == current_suffix
+        if not same_lead and not same_phone:
+            continue
+
+        if row.status == "BLOCKED_PROVIDER_CONSENT" and same_lead:
+            return True
+        if row.status == "BLOCKED_DNC":
+            return True
+
+        try:
+            response = json.loads(row.whatsapp_response or "{}") if isinstance(row.whatsapp_response, str) else (row.whatsapp_response or {})
+        except Exception:
+            response = {}
+        code = str(
+            response.get("vendor_error_code")
+            or response.get("error_code")
+            or response.get("Vendor Error Code")
+            or ""
+        ).strip()
+        failed_at = getattr(row, "failed_at", None) or getattr(row, "created_at", None)
+        if failed_at and getattr(failed_at, "tzinfo", None) is not None:
+            failed_at = failed_at.astimezone(timezone.utc).replace(tzinfo=None)
+
+        # Meta 131026 is a destination-level invalid/inactive-number signal.
+        # Suppress every lead sharing that number until same-number re-verification.
+        if code == "131026":
+            failure_lead = lead if same_lead else db.get(B2BLead, row.lead_id)
+            if not failure_lead or not _whatsapp_number_reverified_after_failure(db, failure_lead, failed_at):
+                return True
+            continue
+
+        # Meta 131049 is per-user marketing throttling: 16 days, across duplicate leads.
+        if code == "131049":
+            if failed_at and failed_at >= throttle_fresh:
+                return True
+            continue
+
+        # DNC is number-level; other transient failures are also cooled down by recipient.
+        if row.status in {"FAILED", "BLOCKED_NO_PROVIDER_EVENT"}:
+            if hours > 0 and failed_at and failed_at >= generic_fresh:
+                return True
+    return False
 
 
 def _separate_call_authorization(lead, db) -> bool:
@@ -200,7 +290,7 @@ def call_refusal(lead, db=None) -> str | None:
         return held
     status = (getattr(lead, "status", "") or "").upper()
     contact = (getattr(lead, "contact_status", "") or "").upper()
-    if status in {"DO_NOT_CONTACT", "CLOSED_UNRECOVERABLE", "WRONG_NUMBER", "QUARANTINED"}:
+    if status in {"DO_NOT_CONTACT", "CLOSED_UNRECOVERABLE", "WRONG_NUMBER", "QUARANTINED", "ORDER_CREATED", "PAID_CONVERSION"}:
         return "status=" + status
     if contact in {"DO_NOT_CONTACT", "OPTED_OUT", "QUARANTINED"}:
         return "contact_status=" + contact
@@ -253,7 +343,7 @@ def whatsapp_refusal(lead, db=None) -> str | None:
     if not ok:
         return why
     if not in_hours():
-        return "outside 09:30-18:30 IST Mon-Sat"
+        return "outside 09:30-19:30 IST Mon-Sat (Sunday follow-up 11:00-18:00 IST)"
     ok, why = slot_free(db)
     if not ok:
         return why

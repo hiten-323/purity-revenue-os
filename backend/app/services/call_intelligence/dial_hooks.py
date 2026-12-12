@@ -38,7 +38,7 @@ def prepare_dial(db, lead) -> tuple[str | None, dict[str, Any], dict[str, Any] |
         brief = build_call_brief(db, lead)
     except Exception as exc:  # noqa: BLE001
         log.warning("call brief unavailable for lead %s: %s", getattr(lead, "id", None), exc)
-        return None, {"call_ref": call_ref, "opener_variant": "e4_micro"}, None, call_ref
+        return None, {"call_ref": call_ref, "opener_variant": "e5_local"}, None, call_ref
     if brief.get("skip"):
         return "call_brief_skip: " + "; ".join(brief.get("skip_reasons") or []), {}, brief, call_ref
     return None, dispatch_fields(brief, call_ref), brief, call_ref
@@ -51,7 +51,7 @@ def after_dial(db, lead, *, call_ref: str, brief: dict | None, provider: str | N
         open_call_attempt(
             db, lead, call_ref=call_ref, provider=provider,
             provider_call_id=provider_call_id,
-            opener_variant=(brief or {}).get("opener_variant") or "e4_micro",  # 4 Nov: pinned
+            opener_variant=(brief or {}).get("opener_variant") or "e5_local",  # 4 Nov: pinned
             script_variant=(brief or {}).get("script_variant"),
             brief=brief,
         )

@@ -75,15 +75,18 @@ def test_sequence_touches_are_not_the_same_email():
     class P:
         category = "CAFE"
 
+    # Hiten's decision, 10:24 PM IST 16 Nov 2026 (CRO card t112s540, Option A): every DOMESTIC touch uses
+    # the one subject "30% margin on MRP at direct factory rates: Purity Beans instant coffee". The
+    # subject-distinctness, "sample/call" and "close" SUBJECT assertions were dropped for that reason; the
+    # touches must still be different emails (different bodies), in the same order.
     intro_s, intro_b = render_email(L(), P(), 1, touch="intro")
     nudge_s, nudge_b = render_email(L(), P(), 2, touch="nudge")
     proof_s, proof_b = render_email(L(), P(), 3, touch="proof")
-    ask_s, _ = render_email(L(), P(), 4, touch="ask")
-    brk_s, _ = render_email(L(), P(), 5, touch="breakup")
-    assert intro_s != nudge_s != proof_s
+    ask_s, ask_b = render_email(L(), P(), 4, touch="ask")
+    brk_s, brk_b = render_email(L(), P(), 5, touch="breakup")
+    bodies = [intro_b, nudge_b, proof_b, ask_b, brk_b]
+    assert len(set(bodies)) == len(bodies)
     assert "just following up" not in proof_b.lower()
-    assert "sample" in ask_s.lower() or "call" in ask_s.lower()
-    assert "close" in brk_s.lower()
     assert "Cafe Mocha" in intro_s or "Café" in intro_b or "café" in intro_b.lower()
 
 

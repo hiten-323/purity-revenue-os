@@ -51,19 +51,30 @@ def get_today_ist_boundaries() -> tuple[datetime, datetime]:
 
 
 def fetch_shopify_paid_orders_today(timeout: float = 12.0) -> tuple[int, float, List[dict]]:
-    """
-    Directly queries Shopify Admin API for orders placed today (IST),
-    filtering strictly for paid, non-cancelled, non-test orders.
-    """
-    store = (os.getenv("SHOPIFY_STORE", "") or "").strip()
-    token = (os.getenv("SHOPIFY_TOKEN", "") or "").strip()
+    """Query Shopify for all non-test, non-cancelled orders paid today (IST)."""
+    store = (
+        (os.getenv("SHOPIFY_STORE_URL") or "").strip()
+        or (os.getenv("SHOPIFY_STORE") or "").strip()
+    )
+    token = (
+        (os.getenv("SHOPIFY_ACCESS_TOKEN") or "").strip()
+        or (os.getenv("SHOPIFY_TOKEN") or "").strip()
+    )
+    api_version = (os.getenv("SHOPIFY_API_VERSION") or "2026-10").strip()
     if not store or not token:
         try:
             from dotenv import dotenv_values
             from pathlib import Path
             env = dotenv_values(Path(__file__).resolve().parents[2] / ".env")
-            store = (env.get("SHOPIFY_STORE") or "").strip()
-            token = (env.get("SHOPIFY_TOKEN") or "").strip()
+            store = (
+                (env.get("SHOPIFY_STORE_URL") or "").strip()
+                or (env.get("SHOPIFY_STORE") or "").strip()
+            )
+            token = (
+                (env.get("SHOPIFY_ACCESS_TOKEN") or "").strip()
+                or (env.get("SHOPIFY_TOKEN") or "").strip()
+            )
+            api_version = (env.get("SHOPIFY_API_VERSION") or api_version).strip()
         except Exception:
             pass
 
@@ -72,9 +83,10 @@ def fetch_shopify_paid_orders_today(timeout: float = 12.0) -> tuple[int, float, 
         return 0, 0.0, []
 
     now_ist = datetime.now(IST)
-    start_of_day_ist_iso = now_ist.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-
-    url = f"https://{store}/admin/api/2024-01/orders.json"
+    start_of_day_ist_iso = now_ist.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).isoformat()
+    url = f"https://{store}/admin/api/{api_version}/orders.json"
     headers = {
         "X-Shopify-Access-Token": token,
         "Content-Type": "application/json",
@@ -82,83 +94,94 @@ def fetch_shopify_paid_orders_today(timeout: float = 12.0) -> tuple[int, float, 
     params = {
         "status": "any",
         "created_at_min": start_of_day_ist_iso,
-        "limit": 50,
+        "limit": 250,
     }
 
     try:
-        r = httpx.get(url, headers=headers, params=params, timeout=timeout)
-        if r.status_code != 200:
-            log.warning("Shopify orders API returned HTTP %s", r.status_code)
+        response = httpx.get(url, headers=headers, params=params, timeout=timeout)
+        if response.status_code != 200:
+            log.warning("Shopify orders API returned HTTP %s", response.status_code)
             return 0, 0.0, []
 
-        data = r.json().get("orders", [])
+        orders = response.json().get("orders", [])
         verified_orders = []
         total_revenue = 0.0
-
-        for o in data:
-            # Strict verification criteria
-            if o.get("test") is True:
+        for order in orders:
+            if order.get("test") is True or order.get("cancelled_at") is not None:
                 continue
-            if o.get("cancelled_at") is not None:
+            if str(order.get("financial_status") or "").lower() != "paid":
                 continue
-            fin_status = (o.get("financial_status") or "").lower()
-            if fin_status != "paid":
+            currency = str(order.get("currency") or "INR").upper()
+            if currency != "INR":
                 continue
-
-            price = float(o.get("total_price") or 0.0)
-            total_revenue += price
-            verified_orders.append(o)
-
+            total = float(order.get("total_price") or 0.0)
+            if total <= 0:
+                continue
+            total_revenue += total
+            verified_orders.append(order)
         return len(verified_orders), total_revenue, verified_orders
-
     except Exception as exc:
-        log.warning("Shopify connection error during order fetch: %s", exc)
+        log.warning("Shopify connection error during order fetch: %s", type(exc).__name__)
         return 0, 0.0, []
 
 
 def diagnose_conversion_bottlenecks(db) -> tuple[str, dict]:
-    """
-    Examines database state to determine why the daily conversion has not occurred yet.
-    """
+    """Diagnose actionable bottlenecks; closed/orphan records are not pipeline."""
     if db is None:
         return "Database unavailable for bottleneck diagnosis", {}
 
-    from app.models.models import B2BLead, WorkflowEvent, EmailDraft
-
-    # 1. Check for pending callbacks
-    callbacks = db.query(B2BLead).filter(
-        B2BLead.status.in_(["MEETING_BOOKED", "CALLBACK"]),
-        ~B2BLead.status.in_(["DO_NOT_CONTACT", "CLOSED_LOST"])
-    ).count()
-
-    # 2. Check for sample requests awaiting dispatch
-    samples = db.query(B2BLead).filter(
-        B2BLead.sample_requested == True,
-        B2BLead.status != "ORDER_WON"
-    ).count()
-
-    # 3. Check for high-intent leads ready for contact
+    from sqlalchemy import or_
+    from app.models.models import B2BLead
     from app.services.high_intent_scorer import evaluate_intent
-    active_leads = db.query(B2BLead).filter(
-        ~B2BLead.status.in_(["DO_NOT_CONTACT", "CLOSED_UNRECOVERABLE", "WRONG_NUMBER"])
-    ).limit(100).all()
 
-    priority_a = sum(1 for l in active_leads if evaluate_intent(l).tier == "Priority A")
-    priority_b = sum(1 for l in active_leads if evaluate_intent(l).tier == "Priority B")
+    excluded_statuses = (
+        "DO_NOT_CONTACT", "CLOSED_UNRECOVERABLE", "WRONG_NUMBER",
+        "QUARANTINED", "OPTED_OUT", "REVOKED", "CLOSED_LOST",
+        "ORDER_WON", "PAID_CONVERSION",
+    )
+    active_filter = (
+        or_(B2BLead.status.is_(None), ~B2BLead.status.in_(excluded_statuses)),
+        or_(B2BLead.do_not_call.is_(None), B2BLead.do_not_call.is_(False)),
+        or_(
+            B2BLead.contact_status.is_(None),
+            ~B2BLead.contact_status.in_(("DO_NOT_CONTACT", "OPTED_OUT", "SUPPRESSED", "QUARANTINED")),
+        ),
+    )
+
+    callbacks = db.query(B2BLead).filter(
+        B2BLead.status.in_(("MEETING_BOOKED", "CALLBACK")),
+        *active_filter,
+    ).count()
+
+    sample_leads = db.query(B2BLead).filter(
+        B2BLead.sample_requested.is_(True),
+        *active_filter,
+    ).order_by(B2BLead.final_score.desc(), B2BLead.estimated_annual_value.desc()).all()
+    samples = len(sample_leads)
+
+    # Evaluate the full active cohort, not an arbitrary first 100 database rows.
+    active_leads = db.query(B2BLead).filter(*active_filter).order_by(
+        B2BLead.final_score.desc(), B2BLead.estimated_annual_value.desc()
+    ).all()
+    evaluations = [(lead, evaluate_intent(lead)) for lead in active_leads]
+    priority_a = sum(1 for _, ev in evaluations if not ev.is_suppressed and ev.tier == "Priority A")
+    priority_b = sum(1 for _, ev in evaluations if not ev.is_suppressed and ev.tier == "Priority B")
 
     details = {
         "pending_callbacks": callbacks,
         "sample_requests_active": samples,
+        "sample_request_lead_ids": [lead.id for lead in sample_leads[:20]],
         "priority_a_leads": priority_a,
         "priority_b_leads": priority_b,
+        "active_cohort_evaluated": len(active_leads),
     }
 
     if samples > 0:
-        bottleneck = f"{samples} sample requests waiting for commercial follow-up"
+        bottleneck = f"{samples} active sample requests waiting for commercial follow-up"
     elif callbacks > 0:
         bottleneck = f"{callbacks} scheduled callbacks pending founder engagement"
     elif priority_a == 0 and priority_b == 0:
-        bottleneck = "0 high-intent Priority A/B leads available in active cohort"
+        bottleneck = "No high-intent Priority A/B leads available in the active, non-suppressed cohort"
     else:
         bottleneck = "High-intent leads queued; awaiting response / commercial negotiation"
 
@@ -195,9 +218,10 @@ def check_daily_conversion_target(db=None) -> DailyConversionStatus:
 def check_daily_b2b_conversion_target(db=None) -> DailyConversionStatus:
     """Count unique B2B customers with founder-verified cash in the B2B ledger.
 
-    Workflow events are useful audit evidence, but the unique B2BPayment ledger
-    is the source of truth for collections. Shopify D2C orders are excluded.
-    Multiple partial payments for one account count as one customer conversion.
+    Workflow events are useful audit evidence, but the B2BPayment ledger is the
+    source of truth. It accepts founder-verified collections and HMAC-verified
+    Shopify-paid orders matched to a B2B lead. Unpaid orders and unmatched D2C
+    orders are excluded. Multiple payments for one account count once.
     """
     if db is None:
         return DailyConversionStatus(
@@ -207,8 +231,13 @@ def check_daily_b2b_conversion_target(db=None) -> DailyConversionStatus:
     from app.models.models import B2BPayment
     start_utc, end_utc = get_today_ist_boundaries()
     payments = db.query(B2BPayment).filter(
-        B2BPayment.status == 'FOUNDER_VERIFIED',
-        B2BPayment.recorded_by == 'FOUNDER',
+        (
+            (B2BPayment.status == 'FOUNDER_VERIFIED') &
+            (B2BPayment.recorded_by == 'FOUNDER')
+        ) | (
+            (B2BPayment.status == 'SHOPIFY_VERIFIED') &
+            (B2BPayment.recorded_by == 'SHOPIFY_WEBHOOK')
+        ),
         B2BPayment.currency == 'INR',
         B2BPayment.amount_inr > 0,
         B2BPayment.recorded_at >= start_utc,

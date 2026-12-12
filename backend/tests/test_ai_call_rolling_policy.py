@@ -130,6 +130,7 @@ def test_ai_retry_after_is_mapped_and_persisted(db):
 
 
 def test_voice_router_uses_separate_call_authorization_not_whatsapp_consent(db, registry, monkeypatch):
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
     from app.models.models import WorkflowEvent
     from app.services import voice_router, outbound_cohort, contact_coordinator
     from app.services.call_intelligence import standing_rules
@@ -513,9 +514,14 @@ def test_business_hours_clock_ist_0930_to_1930(monkeypatch):
 
 def test_business_hours_gate_can_be_turned_off(monkeypatch):
     monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
-    ok, why = p.call_hours_open(datetime(2026, 9, 14, 1, 0))
+    # 1 Dec 2026: 14:30 UTC = Mon 20:00 IST, outside the normal window -> the
+    # toggle opens it. 01:00 UTC = 06:30 IST stays closed: the 28 Nov CRO
+    # audit 09:30 IST floor applies even with the toggle off.
+    ok, why = p.call_hours_open(datetime(2026, 9, 14, 14, 30))
     assert ok is True
     assert "disabled" in why
+    ok, why = p.call_hours_open(datetime(2026, 9, 14, 1, 0))
+    assert ok is False and "09:30" in why
 
 
 def test_check_eligibility_blocks_a_closed_window(db, registry, monkeypatch):
@@ -558,6 +564,7 @@ def test_dry_run_releases_the_slot_and_never_rings(db, registry, monkeypatch):
     provider is asked and answers "not dispatched", so place_call returns
     placed=False, the reservation is released, and the ledger is unchanged —
     a dry run measures the pipeline with zero calls and zero spend."""
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
     from app.services import voice_router
     from app.services.calling_agent import CallingAgentService
 
@@ -603,6 +610,7 @@ def test_disarmed_cycle_dials_nothing(db, registry, monkeypatch):
 
 
 def test_candidate_ordering_puts_retries_first(db, registry, monkeypatch):
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
     from tests.cohort_fixture import admit
     now = datetime.utcnow()
     retry = _retry_lead(db, attempts=1, last_call_delta_h=170.0,
@@ -1125,3 +1133,138 @@ def test_s_api_remains_fail_closed(db):
     # Unauthenticated POST mutation is refused
     res_post = client.post("/api/v1/leads", json={"company": "Test Cafe"})
     assert res_post.status_code in {401, 403, 503}
+
+# ── 17 Nov 2026 picker fix: cooling / 168h cooldown must not fill the LIMIT ──
+
+def test_selector_skips_cooling_retries_before_limit(db, registry, monkeypatch):
+    """Cooling AI_NO_ANSWER retries must not occupy select_call_candidates LIMIT.
+    The dispatch gate still refuses them."""
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
+    from tests.cohort_fixture import admit
+    from app.services import ai_call_cycle
+
+    cooling = [
+        _retry_lead(db, attempts=3, last_call_delta_h=200.0 + i,
+                    retry_after_delta_h=-10.0 - i,
+                    company=f"Cooling Occupant {i}",
+                    phone=f"98140110{i:02d}")
+        for i in range(5)
+    ]
+    eligible = _retry_lead(db, attempts=1, last_call_delta_h=170.0,
+                           retry_after_delta_h=-1.0,
+                           company="Eligible Behind Cooling",
+                           phone="9814011099")
+    admit(monkeypatch, db, cooling + [eligible], calls=True)
+
+    for lead in cooling:
+        ok, why = p.may_place_ai_call(lead)
+        assert ok is False
+        assert "rolling retry cooling" in why
+
+    ok, why = p.may_place_ai_call(eligible)
+    assert ok is True, why
+
+    names = [c.company for c in ai_call_cycle.select_call_candidates(db, limit=3)]
+    assert "Eligible Behind Cooling" in names
+    assert names[0] == "Eligible Behind Cooling"
+    assert all(not n.startswith("Cooling Occupant") for n in names)
+    assert len(names) == 1
+
+
+def test_selector_skips_168h_cooldown_retries_before_limit(db, registry, monkeypatch):
+    """Fairdeal-style: a due ai_retry_after must not enter the scan window
+    while last_call_date is still inside AI_CALL_RETRY_COOLDOWN_HOURS.
+    Same constant and last_call comparison the dispatch gate uses."""
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
+    from tests.cohort_fixture import admit
+    from app.services import ai_call_cycle
+
+    too_soon = _retry_lead(db, attempts=1, last_call_delta_h=10.0,
+                           retry_after_delta_h=-1.0,
+                           company="Fairdeal Style Cooldown",
+                           phone="9814012001")
+    eligible = _retry_lead(db, attempts=1, last_call_delta_h=170.0,
+                           retry_after_delta_h=-1.0,
+                           company="Eligible After Cooldown Filter",
+                           phone="9814012002")
+    admit(monkeypatch, db, [too_soon, eligible], calls=True)
+
+    ok, why = p.may_place_ai_call(too_soon)
+    assert ok is False
+    assert "retry cooldown_active" in why
+    ok, why = p.may_place_ai_call(eligible)
+    assert ok is True, why
+
+    names = [c.company for c in ai_call_cycle.select_call_candidates(db, limit=3)]
+    assert names == ["Eligible After Cooldown Filter"]
+
+
+def test_selector_keeps_explicit_callback_during_general_cooling(db, registry, monkeypatch):
+    """The pre-LIMIT filter must not newly exclude an explicit due callback,
+    even when the rolling 30-day count is already at the cap."""
+    from tests.cohort_fixture import admit
+    from app.services import ai_call_cycle
+
+    lead = _retry_lead(db, attempts=3, last_call_delta_h=50.0,
+                       retry_after_delta_h=-0.02,
+                       company="Explicit Callback During Cooling",
+                       phone="9814013001")
+    lead.founder_callback_window = "today 7pm"
+    db.commit()
+    admit(monkeypatch, db, [lead], calls=True)
+
+    assert p.is_explicit_callback(lead) is True
+    ok, why = p.may_place_ai_call(lead)
+    assert ok is True, why
+    names = [c.company for c in ai_call_cycle.select_call_candidates(db, limit=3)]
+    assert names == ["Explicit Callback During Cooling"]
+
+
+def test_cycle_reaches_eligible_lead_behind_cooling_window(db, registry, monkeypatch):
+    """With a scan window of 1 (budget 1, multiplier 1), cooling leads at the
+    front would produce 0 dials without the pre-filter. With it, the eligible
+    lead behind them is dispatched. trigger_vapi_call is stubbed."""
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
+    from tests.cohort_fixture import admit
+    from app.services import ai_call_cycle
+
+    monkeypatch.setenv("AUTO_AI_CALLING_ENABLED", "1")
+    monkeypatch.setenv("AI_CALL_SCAN_MULTIPLIER", "1")
+    monkeypatch.setenv("AI_CALL_OFFPEAK_FRACTION", "1")
+    monkeypatch.setattr("app.services.call_intelligence.volume.dial_budget",
+                        lambda *a, **k: 1)
+
+    cooling = [
+        _retry_lead(db, attempts=3, last_call_delta_h=200.0 + i,
+                    retry_after_delta_h=-10.0 - i,
+                    company=f"Cycle Cooling {i}",
+                    phone=f"98140140{i:02d}")
+        for i in range(3)
+    ]
+    eligible = _retry_lead(db, attempts=1, last_call_delta_h=170.0,
+                           retry_after_delta_h=-1.0,
+                           company="Cycle Eligible Behind",
+                           phone="9814014099")
+    admit(monkeypatch, db, cooling + [eligible], calls=True)
+
+    calls = []
+    monkeypatch.setattr(
+        "app.services.calling_agent.CallingAgentService.trigger_vapi_call",
+        lambda db, lead, **k: calls.append(lead.company) or (True, "stub"),
+    )
+    result = ai_call_cycle.run_cycle(db)
+    assert result["armed"] is True
+    assert result["dialed"] == 1
+    assert calls == ["Cycle Eligible Behind"]
+
+
+def test_cooling_gate_still_blocks_at_dispatch(db, registry):
+    """The dispatch gate is unchanged: a cooling lead is still refused by
+    may_place_ai_call after the selector change."""
+    lead = _retry_lead(db, attempts=3, last_call_delta_h=170.0,
+                       company="Gate Unchanged Cooling Cafe",
+                       phone="9814015001")
+    ok, why = p.may_place_ai_call(lead)
+    assert ok is False
+    assert "rolling retry cooling" in why
+    assert "30 days" in why

@@ -23,7 +23,7 @@ log = logging.getLogger("callback_scheduler")
 
 IST = ZoneInfo("Asia/Kolkata")
 TRAI_OPEN_TIME = time(9, 30)
-TRAI_CLOSE_TIME = time(19, 0)
+TRAI_CLOSE_TIME = time(19, 30)  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
 
 # Formal Callback States
 CALLBACK_STATES = {
@@ -55,10 +55,10 @@ def ist_to_utc(dt: datetime) -> datetime:
 
 
 def is_in_business_hours(dt_ist: datetime) -> bool:
-    """TRAI TCCCPR commercial calling window: 09:30-19:00 IST Mon-Sat (Sunday closed)."""
-    if dt_ist.weekday() == 6:  # Sunday
-        return False
+    """Mon-Sat 09:30-19:30 IST; Sunday follow-up/retry 11:00-18:00 IST (7 Dec 2026)."""
     t = dt_ist.time()
+    if dt_ist.weekday() == 6:  # Sunday
+        return time(11, 0) <= t < time(18, 0)
     return TRAI_OPEN_TIME <= t <= TRAI_CLOSE_TIME
 
 
@@ -70,19 +70,25 @@ def next_business_hours_window(after_ist: datetime) -> datetime:
     If after_ist is after 19:00 or on Sunday, returns 09:30 on the next Mon-Sat.
     """
     cur = after_ist
-    # If today is Sunday or after close time, advance to next day at open time
+    # 7 Dec 2026: Sunday follow-up window 11:00-18:00; after 18:00 roll to Monday 09:30.
     if cur.weekday() == 6:  # Sunday
+        if cur.time() < time(11, 0):
+            return datetime.combine(cur.date(), time(11, 0), tzinfo=IST)
+        if cur.time() < time(18, 0):
+            return cur
         next_day = cur.date() + timedelta(days=1)
         return datetime.combine(next_day, TRAI_OPEN_TIME, tzinfo=IST)
-    
+
     if cur.time() < TRAI_OPEN_TIME:
         return datetime.combine(cur.date(), TRAI_OPEN_TIME, tzinfo=IST)
     elif cur.time() > TRAI_CLOSE_TIME:
         next_day = cur.date() + timedelta(days=1)
-        if next_day.weekday() == 6:  # If next day is Sunday, advance to Monday
-            next_day += timedelta(days=1)
+        # Saturday evening -> Monday 09:30 (Sunday is not a new-lead day)
+        if next_day.weekday() == 6:
+            # Sunday is a follow-up day at 11:00; this helper is also used for retries
+            return datetime.combine(next_day, time(11, 0), tzinfo=IST)
         return datetime.combine(next_day, TRAI_OPEN_TIME, tzinfo=IST)
-    
+
     return cur
 
 
@@ -542,10 +548,50 @@ def mark_callback_missed(db, callback_id: int):
     return cb
 
 
+# 15 Nov 2026 (Hiten via B-B OUTREACH 13:59 IST): a callback whose window
+# opened more than this long ago is stale - it is marked CALLBACK_MISSED and
+# dropped, never redialled days later.
+CALLBACK_STALE_HOURS = 24
+
+
+def expire_stale_callbacks(db, now: datetime | None = None, stale_hours: int = CALLBACK_STALE_HOURS) -> List[int]:
+    """Mark scheduled/due callbacks older than stale_hours as CALLBACK_MISSED.
+
+    Returns the expired callback ids. Never deletes; writes one audit event per
+    lead. Does not dial and does not commit on an empty result.
+    """
+    from app.models.models import ScheduledCallback, WorkflowEvent
+
+    now_utc = now or datetime.utcnow()
+    cutoff = now_utc - timedelta(hours=stale_hours)
+    rows = db.query(ScheduledCallback).filter(
+        ScheduledCallback.callback_status.in_(["CALLBACK_REQUESTED", "CALLBACK_SCHEDULED", "CALLBACK_DUE"]),
+        ScheduledCallback.callback_window_start.isnot(None),
+        ScheduledCallback.callback_window_start < cutoff,
+    ).all()
+    ids = []
+    for cb in rows:
+        cb.callback_status = "CALLBACK_MISSED"
+        cb.completed_at = now_utc
+        cb.updated_at = now_utc
+        ids.append(cb.id)
+        db.add(WorkflowEvent(
+            lead_id=cb.lead_id, event_type="CALLBACK_EXPIRED_STALE", actor="SYSTEM",
+            channel="call",
+            payload={"callback_id": cb.id, "window_start_utc": cb.callback_window_start.isoformat(),
+                     "stale_hours": stale_hours},
+            occurred_at=now_utc,
+        ))
+    if ids:
+        db.commit()
+    return ids
+
+
 def get_due_callbacks(db, now: datetime | None = None) -> List[Any]:
     """
     Returns all callbacks that are due to execute at or before now.
     Recovers missed jobs after server or process restarts.
+    15 Nov 2026: callbacks older than CALLBACK_STALE_HOURS are not "due".
     """
     from app.models.models import ScheduledCallback, B2BLead
 
@@ -553,6 +599,7 @@ def get_due_callbacks(db, now: datetime | None = None) -> List[Any]:
     cbs = db.query(ScheduledCallback).join(B2BLead).filter(
         ScheduledCallback.callback_status.in_(["CALLBACK_SCHEDULED", "CALLBACK_DUE"]),
         ScheduledCallback.callback_window_start <= now_utc,
+        ScheduledCallback.callback_window_start >= now_utc - timedelta(hours=CALLBACK_STALE_HOURS),
         ~B2BLead.status.in_(["DO_NOT_CONTACT", "OPTED_OUT", "PAID_CONVERSION", "WRONG_NUMBER"]),
         B2BLead.do_not_call == False
     ).order_by(ScheduledCallback.callback_window_start.asc()).all()

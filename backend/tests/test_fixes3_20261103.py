@@ -163,6 +163,7 @@ def test_selector_skips_held_but_keeps_proven_six_series(db, registry, monkeypat
     # and phone-verification gates, which are covered by their own tests.
     admit(monkeypatch, db, [held, proven, nine], calls=False)
     monkeypatch.setattr(outbound_cohort, 'call_refusal', lambda *a, **k: None)
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker rule from the warm-only filter (own tests)
     names = [c.company for c in ai_call_cycle.select_call_candidates(db, limit=50)]
     assert "Nine Cold" in names and "Six Proven Cold" in names
     assert "Six Held Cold" not in names, names

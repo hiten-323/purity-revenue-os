@@ -387,7 +387,7 @@ export default function GovernmentPage() {
                                         </div>
                                         <div className="bg-gray-955 p-2 rounded border border-gray-850">
                                           <span className="text-gray-500 block uppercase text-[7px]">Win Prob</span>
-                                          <span className="font-bold text-blue-400">{t.win_probability || 42}%</span>
+                                          <span className="font-bold text-blue-400">{t.win_probability != null ? `${t.win_probability}%` : "—"}</span>
                                         </div>
                                         <div className="bg-gray-955 p-2 rounded border border-gray-850">
                                           <span className="text-gray-500 block uppercase text-[7px]">Quantity KG</span>
@@ -395,13 +395,13 @@ export default function GovernmentPage() {
                                         </div>
                                         <div className="bg-gray-955 p-2 rounded border border-gray-850">
                                           <span className="text-gray-500 block uppercase text-[7px]">Expected Margin</span>
-                                          <span className="font-bold text-green-400">{t.expected_margin || 38}%</span>
+                                          <span className="font-bold text-green-400">{t.expected_margin != null ? `${t.expected_margin}%` : "—"}</span>
                                         </div>
                                       </div>
                                       
                                       <div className="space-y-1">
                                         <span className="text-gray-500 block uppercase text-[7px]">Bid Strategy Recommendation</span>
-                                        <p className="text-gray-300 text-[11px] font-medium">{t.bid_strategy || "Highlight pure instant coffee zero-chicory formulation to qualify technical evaluation benchmarks."}</p>
+                                        <p className="text-gray-300 text-[11px] font-medium">{t.bid_strategy || "State the domestic terms (25% trade + 5% cash discount on MRP, up to 30%) and product-accurate formulations. Ultra Blend is 80% coffee / 20% chicory and must never be called pure."}</p>
                                       </div>
                                     </td>
                                   </tr>

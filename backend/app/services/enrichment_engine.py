@@ -950,6 +950,9 @@ def _maybe_queue_outreach_draft(lead, db) -> bool:
         if not ok_lead:
             return False
 
+        from app.services.email_greeting import has_usable_business_name
+        if not has_usable_business_name(getattr(lead, "company", "") or ""):
+            return False
         sig = getattr(outreach_engine, "SIGNATURE", None) or "Warm regards,\nHiten Jain\nFounder, Pure Pantry Provisions | Purity Beans"
         draft_data = outreach_engine.build_draft(lead, None, 0, False, None, sig)
         subj = draft_data.get("subject") or ""

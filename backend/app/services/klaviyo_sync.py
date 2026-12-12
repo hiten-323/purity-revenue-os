@@ -2,7 +2,8 @@
 
 When an AI call records WHATSAPP_OPT_IN (consent bound to a number), push the
 lead to Klaviyo: profile (name/company/city/E.164 phone/segment), WhatsApp
-marketing consent, lists Stockist Leads + WhatsApp Subscribers, and one
+marketing consent, the WhatsApp Subscribers list only (not Stockist Leads,
+which triggers a wholesaler email follow-up), and one
 "Qualified Lead WhatsApp Opt-In" event.
 
 Contract:
@@ -128,13 +129,37 @@ def _save_marker(m: dict) -> None:
     MARKER.write_text(json.dumps(m, indent=1))
 
 
+# 7 Dec 2026 (Hiten 2:35/2:43 PM IST): consent provenance travels with the snapshot.
+_SRC_LABEL = {"AI_CALL_NO_OBJECTION": "AI_CALL_NO_OBJECTION",
+              "EMAIL_REPLY_WHATSAPP_REQUEST": "EMAIL_REPLY"}
+
+
+def _src_label(lead: dict) -> str:
+    return _SRC_LABEL.get(str(lead.get("consent_source") or ""), "AI_CALL")
+
+
+def _custom_source(lead: dict) -> str:
+    ref = lead.get("consent_call_ref")
+    lab = _src_label(lead)
+    if lab == "EMAIL_REPLY":
+        return f"Email reply {ref} (WhatsApp yes/number by email)" if ref else "Email reply WhatsApp opt-in"
+    if lab == "AI_CALL_NO_OBJECTION":
+        return (f"AI call {ref} (connected call, no objection to WhatsApp)" if ref
+                else "AI call, no objection to WhatsApp")
+    return f"AI call {ref}" if ref else "AI call WhatsApp opt-in"
+
+
 def sync_lead(lead: dict, *, session=None, sleep=time.sleep, lists=None,
               force=False, send_event=True) -> dict:
     # consent_call_ref / consent_at travel in the snapshot (28 Oct): the call's
     # own id and time, so Klaviyo's consent record says which call and when.
     """Synchronous sync. Returns a status dict; raises nothing."""
     lid = str(lead.get("id"))
-    lists = list(lists) if lists is not None else [STOCKIST_LIST, WHATSAPP_LIST]
+    # 25 Nov 2026: Stop adding B2B call opt-ins to list R3aC2j (WhatsApp Subscribers)
+    # and to list Vvfcpj (Stockist Leads, which triggers email flow U7HPtW).
+    # They should only fire the catalogue path (event METRIC).
+    raw_lists = list(lists) if lists is not None else []
+    lists = [lst for lst in raw_lists if lst not in (WHATSAPP_LIST, STOCKIST_LIST)]
     phone = to_e164(lead.get("whatsapp_number") or lead.get("consent_phone") or lead.get("phone"))
     res = {"lead_id": lid, "phone": mask(phone), "ok": False, "steps": []}
     if not phone:
@@ -151,7 +176,7 @@ def sync_lead(lead: dict, *, session=None, sleep=time.sleep, lists=None,
             attrs["properties"]["wa_consent_call_id"] = str(lead["consent_call_ref"])
         if consented_at:
             attrs["properties"]["wa_consented_at"] = consented_at
-        attrs["properties"]["wa_consent_source"] = "AI_CALL"
+        attrs["properties"]["wa_consent_source"] = _src_label(lead)
         r = _request("POST", "/profile-import", {"data": {"type": "profile", "attributes": attrs}},
                      session=session, sleep=sleep)
         pid = r.json()["data"]["id"]; res["profile_id"] = pid; res["steps"].append("profile")
@@ -159,8 +184,7 @@ def sync_lead(lead: dict, *, session=None, sleep=time.sleep, lists=None,
         # adds. The 28 Oct form (consent + list relationship per list) was
         # accepted (202) but never applied: 1043 and 550 stayed NEVER_SUBSCRIBED.
         wa = {"consent": "SUBSCRIBED"}
-        job = {"custom_source": (f"AI call {lead['consent_call_ref']}" if lead.get("consent_call_ref")
-                                 else "AI call WhatsApp opt-in")}
+        job = {"custom_source": _custom_source(lead)}
         if consented_at:
             # Consent was given on the call: import it with its real time.
             # historical_import also means Klaviyo sends NO double opt-in
@@ -196,7 +220,7 @@ def sync_lead(lead: dict, *, session=None, sleep=time.sleep, lists=None,
                 "unique_id": f"wa-optin-{lid}",
                 "properties": {"lead_id": lead.get("id"), "company": lead.get("company"),
                                "city": lead.get("city"), "segment": lead.get("segment"),
-                               "source": "AI_CALL",
+                               "source": _src_label(lead),
                                "call_id": lead.get("consent_call_ref"),
                                "consented_at": consented_at},
                 "metric": {"data": {"type": "metric", "attributes": {"name": METRIC}}},
@@ -234,23 +258,26 @@ def _iso_past(value) -> str | None:
         return None
 
 
-def lead_snapshot(lead, call_ref=None, consented_at=None) -> dict:
+def lead_snapshot(lead, call_ref=None, consented_at=None, consent_source=None) -> dict:
     snap = {k: getattr(lead, k, None) for k in
-            ("id", "company", "contact_name", "city", "segment", "email",
-             "phone", "whatsapp_number", "consent_phone")}
+            ("id", "company", "contact_name", "city", "segment", "division", "email",
+             "phone", "whatsapp_number", "consent_phone",
+             "whatsapp_verified", "do_not_call")}
     snap["consent_call_ref"] = call_ref
     snap["consent_at"] = consented_at or getattr(lead, "consent_timestamp", None)
+    snap["consent_source"] = consent_source or getattr(lead, "consent_source", None)
     return snap
 
 
-def schedule(lead, call_ref=None, consented_at=None) -> None:
+def schedule(lead, call_ref=None, consented_at=None, consent_source=None) -> None:
     """Fire-and-forget from the outcome pipeline. Never raises."""
     try:
         if (os.getenv("KLAVIYO_WA_SYNC_ENABLED", "1") in ("0", "false", "False")
                 or os.getenv("PYTEST_CURRENT_TEST")):  # never hit live Klaviyo from tests
             return
-        snap = lead_snapshot(lead, call_ref=call_ref, consented_at=consented_at)
-        threading.Thread(target=sync_lead, args=(snap,), daemon=True,
+        snap = lead_snapshot(lead, call_ref=call_ref, consented_at=consented_at,
+                             consent_source=consent_source)
+        threading.Thread(target=sync_and_follow, args=(snap,), daemon=True,
                          name=f"klaviyo-wa-{snap.get('id')}").start()
     except Exception as e:
         log.warning("klaviyo_sync schedule failed: %s", e)
@@ -286,8 +313,8 @@ def sync_klaviyo_delivery_events(db=None) -> dict:
 
     Relayed WhatsApp means sent to the WhatsApp provider, not delivered/read.
     Failed-to-deliver events take precedence over relays for the same send.
-    Joins require B2B flow + profile external_id + exact phone + nearest prior
-    local send. A WhatsApp BSUID in To Number is not a phone; the profile
+    Joins require B2B flow + exact send_ref when available, otherwise lead
+    identity + exact phone + a narrow local-send time window. A WhatsApp BSUID in To Number is not a phone; the profile
     phone is used only when it is valid E.164 and exactly matches the lead.
     Unmatched events are quarantined without storing full numbers.
     """
@@ -380,12 +407,48 @@ def sync_klaviyo_delivery_events(db=None) -> dict:
             profile = rel.get("data") or {}
             profile_attrs = profile.get("attributes") or profiles.get(profile.get("id"), {})
             external_id = str(profile_attrs.get("external_id") or "")
+            send_ref = str(props.get("send_ref") or attrs.get("unique_id") or "").strip()
+            lead_id_hint = props.get("lead_id")
+            matched_row = None
             to_number, destination_evidence = resolve_event_destination(props, profile_attrs)
             if not to_number:
                 counts["unmatched"] += 1
                 quarantine(event,flow_id,kind,attrs.get("datetime"),external_id or None,props,destination_evidence)
                 return
-            if external_id.startswith("lead-"):
+
+            if send_ref:
+                exact_rows = [candidate for candidate in rows
+                              if str(getattr(candidate, "whatsapp_message_id", "") or "") == send_ref]
+                if len(exact_rows) != 1:
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,attrs.get("datetime"),external_id or str(lead_id_hint or ""),
+                               props,"send_ref_no_local_row" if not exact_rows else "duplicate_local_send_ref")
+                    return
+                matched_row = exact_rows[0]
+                lead_id = int(matched_row.lead_id)
+                if lead_id_hint not in (None, "") and str(lead_id_hint) != str(lead_id):
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,attrs.get("datetime"),external_id or str(lead_id_hint),
+                               props,"send_ref_lead_id_mismatch")
+                    return
+                lead = db.get(B2BLead, lead_id)
+                if not lead:
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,attrs.get("datetime"),external_id,props,"send_ref_lead_missing")
+                    return
+            elif lead_id_hint not in (None, ""):
+                try:
+                    lead_id = int(lead_id_hint)
+                except (TypeError, ValueError):
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,attrs.get("datetime"),external_id,props,"invalid_event_lead_id")
+                    return
+                lead = db.get(B2BLead, lead_id)
+                if not lead:
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,attrs.get("datetime"),external_id,props,"event_lead_missing")
+                    return
+            elif external_id.startswith("lead-"):
                 try:
                     lead_id = int(external_id[5:])
                 except ValueError:
@@ -436,31 +499,40 @@ def sync_klaviyo_delivery_events(db=None) -> dict:
                     if abs(event_at - failed_at) <= timedelta(minutes=10):
                         counts["failure_precedence"] += 1
                         return
-            candidates=[]
-            for row in rows:
-                if str(row.status or "").startswith("BLOCKED_"):
-                    continue
-                if row.lead_id != lead_id or row.status not in ("QUEUED_TO_KLAVIYO","FAILED","SENT") or not row.created_at:
-                    continue
+            if matched_row is not None:
+                row = matched_row
                 try: prior=json.loads(row.whatsapp_response or "{}")
                 except Exception: prior={}
-                if prior.get("provider_event_id") and prior.get("provider_event_id") != event.get("id"):
-                    continue
-                created=row.created_at
-                if created.tzinfo is None: created=created.replace(tzinfo=timezone.utc)
-                else: created=created.astimezone(timezone.utc)
-                age=event_at-created
-                if timedelta(0) <= age <= timedelta(hours=24): candidates.append((age,row,prior))
-            candidates.sort(key=lambda x:x[0])
-            if not candidates:
-                counts["unmatched"] += 1
-                quarantine(event,flow_id,kind,event_at.isoformat(),external_id,props,"no_local_send_in_24h_window")
-                return
-            if len(candidates)>1 and (candidates[1][0]-candidates[0][0])<timedelta(seconds=60):
-                counts["ambiguous"] += 1
-                quarantine(event,flow_id,kind,event_at.isoformat(),external_id,props,"ambiguous_multiple_local_sends")
-                return
-            row,prior=candidates[0][1],candidates[0][2]
+            else:
+                candidates=[]
+                for candidate in rows:
+                    if str(candidate.status or "").startswith("BLOCKED_"):
+                        continue
+                    if candidate.lead_id != lead_id or candidate.status not in ("QUEUED_TO_KLAVIYO","FAILED","SENT") or not candidate.created_at:
+                        continue
+                    try: prior_candidate=json.loads(candidate.whatsapp_response or "{}")
+                    except Exception: prior_candidate={}
+                    if prior_candidate.get("provider_event_id") and prior_candidate.get("provider_event_id") != event.get("id"):
+                        continue
+                    created=candidate.created_at
+                    if created.tzinfo is None: created=created.replace(tzinfo=timezone.utc)
+                    else: created=created.astimezone(timezone.utc)
+                    age=event_at-created
+                    # Event ingestion can precede the local row flush by seconds.
+                    # A narrow -5 minute allowance fixes that race without widening
+                    # the 24-hour attribution window.
+                    if timedelta(minutes=-5) <= age <= timedelta(hours=24):
+                        candidates.append((age,candidate,prior_candidate))
+                candidates.sort(key=lambda x:x[0])
+                if not candidates:
+                    counts["unmatched"] += 1
+                    quarantine(event,flow_id,kind,event_at.isoformat(),external_id,props,"no_local_send_in_24h_window")
+                    return
+                if len(candidates)>1 and (candidates[1][0]-candidates[0][0])<timedelta(seconds=60):
+                    counts["ambiguous"] += 1
+                    quarantine(event,flow_id,kind,event_at.isoformat(),external_id,props,"ambiguous_multiple_local_sends")
+                    return
+                row,prior=candidates[0][1],candidates[0][2]
             if prior.get("provider_event_id")==event.get("id"):
                 counts["already_reconciled"] += 1
                 resolve_quarantine(event.get("id"))
@@ -474,6 +546,7 @@ def sync_klaviyo_delivery_events(db=None) -> dict:
                     "provider_event_id":event.get("id"),"flow_id":flow_id,"flow_message_id":props.get("$message"),
                     "destination_evidence":destination_evidence,
                     "vendor_error_code":props.get("Vendor Error Code"),"failure_type":props.get("Failure Type"),
+                    "message_name":props.get("Message Name"),
                     "failure_source":props.get("Failure Source"),"prior_response":row.whatsapp_response},ensure_ascii=False)
                 if row.status != "FAILED":
                     row.status="FAILED"; counts["failed_updated"] += 1
@@ -497,3 +570,169 @@ def sync_klaviyo_delivery_events(db=None) -> dict:
                 "pending_provider_reconciliation":pending}
     finally:
         if close: db.close()
+
+
+# ---------------------------------------------------------------------------
+# 14 Nov 2026 (Hiten 17:53 IST: "Fix the consent and trigger, then send
+# Phagwara the catalogue WhatsApp now"). Lead 1059: sync_lead reported
+# 'wa_consent' (the bulk job was accepted, 202) but Klaviyo never applied it,
+# the profile stayed NEVER_SUBSCRIBED, and nothing queued the first WhatsApp.
+#
+# 1. ensure_consent_applied(): a 202 is not consent. Re-read the profile until
+#    whatsapp.marketing is SUBSCRIBED + can_receive. If the historical import
+#    did not apply, submit ONE plain subscribe job (no historical flag, no list,
+#    so no double opt-in message), then re-read again. Never overrides an
+#    UNSUBSCRIBED profile (that is an opt-out). Failures are logged and written
+#    to data/klaviyo_wa_consent_failures.jsonl (phone masked).
+# 2. queue_first_whatsapp(): only after verified consent, create ONE PENDING
+#    first-message draft (approved template, name/company only). Nothing is sent
+#    here: auto_send.evaluate_whatsapp (pacer tick, 09:30-19:00 IST Mon-Sat,
+#    whatsapp_pacer.eligible gates) approves it and the pacer sends one per tick
+#    through whatsapp_klaviyo -> 'PB WhatsApp Outreach Ready'. Dedupe: no draft
+#    if the lead already has any PENDING/APPROVED/SENT WhatsApp draft.
+#    KLAVIYO_WA_AUTO_DRAFT=0 turns this step off.
+# ---------------------------------------------------------------------------
+OPTIN_SOURCE = "AI_CALL_WHATSAPP_OPT_IN"
+CONSENT_FAILURES = _BACKEND / "data" / "klaviyo_wa_consent_failures.jsonl"
+VERIFY_WAITS = (4, 6, 10, 15, 20, 30)   # seconds before each re-read of the profile (7 Dec: faster polling, Klaviyo applies it in ~50 s)
+
+
+def wa_consent_state(pid: str, *, session=None, sleep=time.sleep) -> tuple[str, bool]:
+    """(consent, can_receive) for the profile's WhatsApp marketing channel."""
+    r = _request("GET", f"/profiles/{pid}?additional-fields[profile]=subscriptions",
+                 session=session, sleep=sleep)
+    attrs = ((r.json() or {}).get("data") or {}).get("attributes") or {}
+    m = ((attrs.get("subscriptions") or {}).get("whatsapp") or {}).get("marketing") or {}
+    consent = m.get("consent") or "UNKNOWN"
+    return consent, bool(m.get("can_receive")) and consent == "SUBSCRIBED"
+
+
+def _note_consent_failure(lid, phone, why) -> None:
+    try:
+        CONSENT_FAILURES.parent.mkdir(parents=True, exist_ok=True)
+        with open(CONSENT_FAILURES, "a") as f:
+            f.write(json.dumps({"lead_id": lid, "phone": mask(phone), "why": str(why)[:300],
+                                "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+    except Exception:
+        pass
+
+
+def _wait_subscribed(pid, *, session, sleep, waits) -> tuple[str, bool]:
+    state = ("UNKNOWN", False)
+    for w in waits:
+        sleep(w)
+        try:
+            state = wa_consent_state(pid, session=session, sleep=sleep)
+        except Exception as e:
+            log.warning("klaviyo_sync consent read failed: %s", str(e)[:200])
+            continue
+        if state[1] or state[0] == "UNSUBSCRIBED":
+            return state
+    return state
+
+
+def ensure_consent_applied(lead: dict, pid: str, *, session=None, sleep=time.sleep,
+                           waits=VERIFY_WAITS) -> dict:
+    """Verify Klaviyo actually holds the call consent; one plain retry if not."""
+    lid = str(lead.get("id"))
+    phone = to_e164(lead.get("whatsapp_number") or lead.get("consent_phone") or lead.get("phone"))
+    out = {"lead_id": lid, "phone": mask(phone), "verified": False, "steps": []}
+    if not (pid and phone):
+        out["error"] = "no profile id or phone"; _note_consent_failure(lid, phone, out["error"]); return out
+    consent, ok = _wait_subscribed(pid, session=session, sleep=sleep, waits=waits)
+    out["steps"].append(f"read:{consent}")
+    if ok:
+        out["verified"] = True; return out
+    if consent == "UNSUBSCRIBED":
+        out["error"] = "profile is UNSUBSCRIBED (opt-out); consent not overridden"
+        log.warning("klaviyo_sync lead %s phone %s: %s", lid, mask(phone), out["error"])
+        _note_consent_failure(lid, phone, out["error"]); return out
+    # The historical import was accepted but not applied: one plain subscribe.
+    job = {"custom_source": (_custom_source(lead) if _src_label(lead) != "AI_CALL" else
+                             (f"AI call {lead['consent_call_ref']} (WhatsApp consent on the call)"
+                              if lead.get("consent_call_ref") else "AI call WhatsApp opt-in")),
+           "profiles": {"data": [{"type": "profile", "id": pid, "attributes": {
+               "phone_number": phone,
+               "subscriptions": {"whatsapp": {"marketing": {"consent": "SUBSCRIBED"}}}}}]}}
+    try:
+        _request("POST", "/profile-subscription-bulk-create-jobs",
+                 {"data": {"type": "profile-subscription-bulk-create-job", "attributes": job}},
+                 session=session, sleep=sleep)
+        out["steps"].append("plain_subscribe")
+    except Exception as e:
+        out["error"] = f"plain subscribe failed: {str(e)[:200]}"
+        log.warning("klaviyo_sync lead %s phone %s %s", lid, mask(phone), out["error"])
+        _note_consent_failure(lid, phone, out["error"]); return out
+    consent, ok = _wait_subscribed(pid, session=session, sleep=sleep, waits=waits)
+    out["steps"].append(f"read:{consent}")
+    if ok:
+        out["verified"] = True
+        log.info("klaviyo_sync lead %s phone %s consent applied after plain subscribe", lid, mask(phone))
+        return out
+    out["error"] = f"WhatsApp consent NOT applied in Klaviyo (still {consent})"
+    log.warning("klaviyo_sync lead %s phone %s %s", lid, mask(phone), out["error"])
+    _note_consent_failure(lid, phone, out["error"])
+    return out
+
+
+def _auto_draft_on() -> bool:
+    return (os.getenv("KLAVIYO_WA_AUTO_DRAFT", "1") or "1").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def queue_first_whatsapp(lead: dict) -> dict:
+    """ONE PENDING first-message draft after verified consent. Sends nothing."""
+    lid = lead.get("id")
+    out = {"lead_id": str(lid), "draft_id": None}
+    if not _auto_draft_on():
+        out["skipped"] = "KLAVIYO_WA_AUTO_DRAFT is off"; return out
+    if lead.get("do_not_call"):
+        out["skipped"] = "lead is do_not_call"; return out
+    if lead.get("whatsapp_verified") is False:
+        out["skipped"] = "number is marked as not on WhatsApp"; return out
+    try:
+        lid_int = int(lid)
+    except Exception:
+        out["skipped"] = "no lead id"; return out
+    from app.services import whatsapp_drafts
+    for k, v in whatsapp_drafts.all_drafts().items():
+        if v.get("lead_id") in (lid_int, str(lid_int)) and v.get("status") in ("PENDING", "APPROVED", "SENT"):
+            out["skipped"] = f"WhatsApp draft {k} already {v.get('status')}"; return out
+    tpl = ((os.getenv("WA_AUTO_TEMPLATES", "pb_b2b_fullrange_hinglish") or "").split(",")[0].strip()
+           or "pb_b2b_fullrange_hinglish")
+    # 14 Nov 2026 (Hiten): offices/corporates/institutions get the office template,
+    # but only once it is Meta-approved and routed in the live flow; else unchanged.
+    from app.services.wa_template_router import template_for
+    tpl = template_for(lead, tpl)
+    name = (lead.get("contact_name") or "").strip()
+    did = whatsapp_drafts.create(lid_int, tpl, {
+        "name": name, "company": lead.get("company") or "",
+        "followup_type": "first", "flags": [],
+        "source": OPTIN_SOURCE, "consent_source": lead.get("consent_source"),
+        "call_ref": lead.get("consent_call_ref")})
+    out["draft_id"] = did
+    log.info("klaviyo_sync lead %s: queued first WhatsApp draft %s (%s) for the pacer", lid, did, tpl)
+    return out
+
+
+def sync_and_follow(lead: dict, *, session=None, sleep=time.sleep, waits=VERIFY_WAITS) -> dict:
+    """Thread target: sync, verify the consent really applied, then queue one draft."""
+    # 7 Dec 2026: no-objection and email-reply consents do not fire the flow event at
+    # sync time; the paced draft path (auto_send + pacer, one at a time, IST window) sends.
+    res = sync_lead(lead, session=session, sleep=sleep, send_event=(_src_label(lead) == "AI_CALL"))
+    if not res.get("ok") or res.get("skipped") or not res.get("profile_id"):
+        return res
+    try:
+        chk = ensure_consent_applied(lead, res["profile_id"], session=session, sleep=sleep, waits=waits)
+        res["consent"] = chk
+        if chk.get("verified"):
+            res["draft"] = queue_first_whatsapp(lead)
+            # 7 Dec 2026 (Hiten t875u): no waiting for the next cron tick. Same gates, sent now.
+            try:
+                from app.services import whatsapp_instant
+                res["instant"] = whatsapp_instant.dispatch_for_lead(int(lead.get("id")))
+            except Exception as e:  # noqa: BLE001
+                log.warning("klaviyo_sync lead %s instant dispatch failed: %s", lead.get("id"), str(e)[:200])
+    except Exception as e:
+        log.warning("klaviyo_sync lead %s follow-up failed: %s", lead.get("id"), str(e)[:200])
+        res["follow_error"] = str(e)[:200]
+    return res

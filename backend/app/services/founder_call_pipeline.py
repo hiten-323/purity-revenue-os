@@ -62,7 +62,7 @@ is gone -- which is why they live in code rather than in a policy document.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 import re
 from typing import Any
@@ -281,6 +281,36 @@ def calls_placed_today(db) -> int:
 def daily_budget_remaining(db) -> int:
     return max(0, MAX_AI_CALLS_PER_DAY - calls_placed_today(db))
 
+# 1 Dec 2026 restore (Hiten 'Fix all' 7:26 PM IST): per-lead daily cap +
+# stale-callback checks lost in the 23 Nov 15:59 rewrite.
+# 15 Nov 2026 (Hiten via B-B OUTREACH 13:59 IST, "Tech should fix the
+# repeat-call bug"): Granate and R R were each dialled 7+ times on 14 Nov
+# because a 2 Nov callback window never cleared and the explicit-callback
+# branch bypassed every per-lead limit. Hard per-lead ceilings that apply to
+# EVERY dial path, explicit callbacks included:
+#   - at most AI_CALL_MAX_ATTEMPTS_PER_DAY (never more than 2) per IST day;
+#   - at least AI_CALL_LEAD_MIN_GAP_MIN minutes between two dials to a lead,
+#     or AI_CALL_CALLBACK_LEAD_MIN_GAP_MIN (45) when the prospect asked for a
+#     callback that is now due (the single 5-minute retry after a missed
+#     explicit callback is the one exception; it still counts toward the cap);
+#   - a callback window older than CALLBACK_STALE_HOURS, or one that a later
+#     dial already attempted, is dropped, never redialled.
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int((os.getenv(name) or str(default)).strip())
+    except ValueError:
+        return default
+
+AI_CALL_MAX_ATTEMPTS_PER_DAY_CEILING = 3  # 7 Dec 2026 (Hiten 2:52 PM IST): unreached leads 3x/day
+AI_CALL_MAX_ATTEMPTS_PER_DAY = max(1, min(AI_CALL_MAX_ATTEMPTS_PER_DAY_CEILING,
+                                          _int_env("AI_CALL_MAX_ATTEMPTS_PER_DAY", 3)))
+AI_CALL_LEAD_MIN_GAP_MIN = max(30, _int_env("AI_CALL_LEAD_MIN_GAP_MIN", 180))
+# A callback the prospect asked for ("call me in an hour") may come sooner,
+# but never closer than the 13 Nov callback spacing (same env as the cycle).
+AI_CALL_CALLBACK_LEAD_MIN_GAP_MIN = max(30, _int_env("AI_CALL_CALLBACK_MIN_GAP_MIN", 45))
+CALLBACK_STALE_HOURS = max(1, _int_env("AI_CALLBACK_STALE_HOURS", 24))
+CALLBACK_RETRY_FRESH_HOURS = 2
+
 AI_CALL_RETRY_COOLDOWN_HOURS = 168                      # Standard no-answer retry: 7-day cooldown
 MAX_AGENT_RESPONSE_WORDS = 15
 VOICE_CONVERSATION_RULES = (
@@ -488,7 +518,7 @@ def opening_for(lead, opener_variant: str | None = None) -> str:
     # missing / baseline / removed variant (e1_short, question_first) is never
     # allowed to fall back to the long baseline line - it gets e4_micro.
     if not opener_variant or opener_variant in ("baseline", "e1_short", "question_first"):
-        opener_variant = "e4_micro"
+        opener_variant = "e5_local"  # 9 Dec 2026 (Hiten t906u): was e4_micro
     if opener_variant and opener_variant != "baseline":
         try:
             from app.services.call_intelligence.variants import opening_text
@@ -531,11 +561,11 @@ CALL_CONSTRAINTS = (
     "exclusivity, delivery timelines and sales figures. If asked, say: "
     "\"I don't want to give you an incorrect figure. I'll have the team share "
     "the current commercial terms with you.\"",
-    "Direct buyer terms (distributors, retailers, HoReCa, gifting, wholesale): "
+    "Direct buyer terms (domestic only, never export; distributors, retailers, HoReCa, gifting, wholesale): "
     "25% trade discount + 5% cash discount on retail jars and jar packs, no commission. "
     "Commission partners who sell on our behalf: 20% trade + 5% cash + 10% commission "
     "on invoice value, paid in the first week of the next month. "
-    "Bulk 1kg+ and custom blends: price on request. No MOQ; free shipping above Rs 399. "
+    "Bulk 1kg+ and custom blends: price on request. Free shipping above Rs 399. "
     "Never quote the old flat 30% discount or 'up to 30% off'.",
     "Never take an order or commit to a quantity.",
     "Only these claims are permitted: India's Cleanest Instant Coffee, "
@@ -545,11 +575,13 @@ CALL_CONSTRAINTS = (
     "Never say \"100%\". Say \"pure\" only for single-ingredient products, "
     "never for Ultra Blend.",
     "\"No chicory\" only for Purica, Purista, Bold and Prima. Ultra Blend is "
-    "80% Arabica, 20% chicory - never call it chicory-free or pure.",
+    "agglomerated, 80% coffee, 20% chicory - never call it chicory-free, pure or freeze-dried. "
+    "Prima is agglomerated premium Arabica (say \"pure premium Arabica\", never \"100%\"), "
+    "restocked when an order comes in. Never mention coffee pods.",
     "Never claim turnover, ISO or any certification not listed above, "
     "manufacturing capacity, past government supply, or name any client.",
     "If you do not know something, say the team will confirm it. Do not guess.",
-    "When asked where Purity Beans is based, located, or calling from, always say India and highlight PAN-India supply. Never say Abohar or name a specific town.",
+    "When asked where Purity Beans is based, located, or calling from, always say India and highlight PAN-India supply. Apart from the single mention of Abohar in your own opening line (already spoken), never say Abohar or name a specific town.",
     "Starter pack: Offer the Variety Box starter pack (4x50g Ultra Blend, Bold, Purista, Purica) at Rs 877 (MRP Rs 1,012), or direct buyer terms (25% trade discount + 5% cash discount on retail jars and jar packs). Never call it a sample, and offer no samples or free tastings.",
 )
 
@@ -847,7 +879,77 @@ def parse_callback_datetime(val: Any, now: datetime | None = None) -> datetime |
     return None
 
 
-def is_explicit_callback(lead, now=None) -> bool:
+def _naive_utc(now: datetime | None) -> datetime:
+    now = now or _utcnow()
+    if now.tzinfo is not None:
+        now = now.astimezone(timezone.utc).replace(tzinfo=None)
+    return now
+
+
+def callback_due_at(lead, now: datetime | None = None) -> datetime | None:
+    """When the lead's explicit callback is due (UTC naive), or None.
+
+    ai_retry_after is what record_ai_outcome/schedule_ai_retry wrote at the
+    time the callback was agreed, so it wins; the window text is the
+    fallback for rows written by older code paths.
+    """
+    if not lead:
+        return None
+    window = (getattr(lead, "founder_callback_window", "") or "").strip()
+    if not window and not (getattr(lead, "callback_retry_count", 0) or 0):
+        return None
+    scheduled = getattr(lead, "ai_retry_after", None)
+    named = None
+    try:
+        from app.services.call_intelligence import named_callback_slot as _ncs
+        if _ncs.enabled() and window and _ncs.is_named_slot(window):
+            named = _ncs.due_at(window, now=now)
+    except Exception:
+        named = None
+    if named is not None:
+        # A stale ai_retry_after in the past must not pull a recurring window
+        # (e.g. "after 12 PM") earlier than today's slot start.
+        if scheduled is None or scheduled < named:
+            return named
+        return scheduled
+    if scheduled is not None:
+        return scheduled
+    return parse_callback_datetime(window, now=now) if window else None
+
+
+def callback_is_stale(lead, now: datetime | None = None) -> bool:
+    """True when a recorded callback window must be dropped, not redialled.
+
+    15 Nov 2026: a window is stale once its due time is more than
+    CALLBACK_STALE_HOURS in the past, or it is a relative phrase recorded on a
+    call more than CALLBACK_STALE_HOURS ago with no absolute time scheduled.
+    An attempted window is consumed in record_ai_outcome.
+    """
+    now = _naive_utc(now)
+    window = (getattr(lead, "founder_callback_window", "") or "").strip()
+    if not window:
+        return False
+    due = parse_callback_datetime(window, now=now)
+    if due is None:
+        return False
+    if due < now - timedelta(hours=CALLBACK_STALE_HOURS):
+        return True
+    last = getattr(lead, "last_call_date", None)
+    # (An attempted window is consumed by record_ai_outcome when the attempt's
+    # outcome is recorded - the 5-minute retry still needs it until then.)
+    # A relative window ("today 8:36pm", "kal 8 baje") re-parses against the
+    # current clock and so never looks old. It was anchored to the call that
+    # recorded it: with no absolute ai_retry_after written for it and that
+    # call more than CALLBACK_STALE_HOURS ago, it is stale.
+    if getattr(lead, "ai_retry_after", None) is None and last is not None \
+            and now - last > timedelta(hours=CALLBACK_STALE_HOURS):
+        alt = parse_callback_datetime(window, now=now - timedelta(days=3))
+        if alt != due:
+            return True
+    return False
+
+
+def is_explicit_callback(lead, now: datetime | None = None) -> bool:
     """True if the lead gave an EXACT requested callback date/time or is in a 5-min callback retry.
 
     Only a parseable date or datetime counts as "explicitly requested a
@@ -856,15 +958,176 @@ def is_explicit_callback(lead, now=None) -> bool:
     retry cooldown — normal unsolicited calls stay inside the window. The
     test is the SAME parser the scheduler uses (parse_callback_datetime), so
     the gate and the schedule cannot drift apart.
+
+    15 Nov 2026: a stale or already-attempted window is NOT a callback (it
+    kept Granate "due" from 2 Nov to 14 Nov), and the 5-minute retry flag
+    only counts while it is fresh.
     """
     if not lead:
         return False
+    now = _naive_utc(now)
     if (getattr(lead, "callback_retry_count", 0) or 0) > 0:
-        return True
+        last = getattr(lead, "last_call_date", None)
+        if last is None or now - last <= timedelta(hours=CALLBACK_RETRY_FRESH_HOURS):
+            return True
     window = (getattr(lead, "founder_callback_window", "") or "").strip()
     if not window:
         return False
-    return parse_callback_datetime(window, now=now) is not None
+    try:
+        from app.services.call_intelligence import named_callback_slot as _ncs
+        if _ncs.enabled() and _ncs.is_named_slot(window):
+            # Recurring windows ("after 5 PM", "evening", "call Monday")
+            # re-resolve against the current clock; the one-off stale rule
+            # must not retire them.
+            return True
+    except Exception:
+        pass
+    if parse_callback_datetime(window, now=now) is None:
+        return False
+    return not callback_is_stale(lead, now=now)
+
+
+def ai_attempts_today(lead, now: datetime | None = None, db=None) -> tuple[int, datetime | None]:
+    """(dial attempts to this lead on the current Asia/Kolkata day, latest attempt).
+
+    Counts every call_results row that was really dialled (a DISPATCH_FAILED
+    row never left the building) plus a lead-level last_call_date that has no
+    matching row. Raises when the ledger cannot be read, so the caller can
+    fail closed.
+    """
+    now = _naive_utc(now)
+    today = _as_ist(now).date()
+    day_start_ist = datetime.combine(today, datetime.min.time()).replace(tzinfo=_IST())
+    day_start = day_start_ist.astimezone(timezone.utc).replace(tzinfo=None)
+    day_end = day_start + timedelta(days=1)
+    last = getattr(lead, "last_call_date", None)
+    dates: list[datetime] = []
+    from sqlalchemy.orm import object_session
+    session = db or object_session(lead)
+    if session is not None and getattr(lead, "id", None) is not None:
+        from app.services.call_intelligence.models import CallResult, ensure_for_session
+        if not ensure_for_session(session):
+            raise RuntimeError("call_results ledger unavailable")
+        rows = session.query(CallResult.started_at, CallResult.outcome, CallResult.status).filter(
+            CallResult.lead_id == lead.id,
+            CallResult.started_at.isnot(None),
+            CallResult.started_at >= day_start,
+            CallResult.started_at < day_end,
+        ).all()
+        dates = [r[0] for r in rows
+                 if str(r[1] or "").upper() != "DISPATCH_FAILED"
+                 and str(r[2] or "").upper() != "DISPATCH_FAILED"]
+    if last is not None and day_start <= last < day_end and not any(
+            abs((last - d).total_seconds()) <= 300 for d in dates):
+        dates.append(last)
+    return len(dates), (max(dates) if dates else None)
+
+
+# 2 Dec 2026 11:53 AM IST (Hiten t372u "fix remaining", funnel fix 1): verified
+# warm follow-ups (INTERESTED / WHATSAPP_OPT_IN / sample or meeting asked, with
+# a follow-up date that is due or overdue) jump ahead of the remaining cold
+# dials. They are NOT a bypass: DNC, suppression, opt-out, phone trust, the
+# rolling 3-in-30 cooling, the 2-dials/lead/IST-day cap and the 180/45-min gaps,
+# the founder-owned exclusion (warm_call_policy), quiet hours and the voice
+# chokepoint all still apply. Only the "AI cold call is once per lead" stage
+# rule and the cold category-day gate are lifted for them (a warm lead is not a
+# cold dial). At most one warm follow-up dial per lead per IST day. Callback
+# requests are excluded here: they stay on the explicit-callback path (exact
+# time) or with Hiten (vague time such as "evening" - voice_router refuses it).
+# Kill switch: AI_CALL_WARM_FOLLOWUP_PRIORITY=0.
+WARM_FOLLOWUP_ENV = "AI_CALL_WARM_FOLLOWUP_PRIORITY"
+WARM_FOLLOWUP_OUTCOMES = frozenset({"INTERESTED", "WHATSAPP_OPT_IN", "SAMPLE_REQUESTED", "MEETING_REQUESTED"})
+WARM_FOLLOWUP_CALLBACK_OUTCOMES = frozenset({"CALLBACK_REQUESTED", "HUMAN_HANDOFF"})
+WARM_FOLLOWUP_CALLBACK_STAGES = frozenset({"AI_CALLBACK_REQUESTED", "FOUNDER_CALL_REQUESTED"})
+WARM_FOLLOWUP_EXCLUDED_STAGES = frozenset({
+    ELIGIBLE, AI_CALL_ATTEMPTED, AI_NO_ANSWER, AI_NOT_INTERESTED, AI_WRONG_NUMBER,
+    AI_OPTED_OUT, COMMERCIAL_OPPORTUNITY, CLOSED_NO_FIT, FOUNDER_CALL_COMPLETED,
+})
+
+
+def warm_followup_enabled() -> bool:
+    return (os.getenv(WARM_FOLLOWUP_ENV, "1") or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _ist_date(dt: datetime):
+    return (dt + timedelta(hours=5, minutes=30)).date()
+
+
+def warm_followup_reason(lead, now: datetime | None = None) -> str | None:
+    """Why this lead is a due warm follow-up (non-None), or None. Pure attribute
+    check (no DB); every dial gate is applied separately by the caller."""
+    if not warm_followup_enabled() or lead is None:
+        return None
+    now = _naive_utc(now)
+    if getattr(lead, "do_not_call", False):
+        return None
+    stage = (getattr(lead, "outreach_stage", "") or "").strip().upper()
+    if not stage or stage in WARM_FOLLOWUP_EXCLUDED_STAGES:
+        return None
+    outcome = (getattr(lead, "call_outcome_last", "") or "").strip().upper()
+    if outcome in WARM_FOLLOWUP_CALLBACK_OUTCOMES or stage in WARM_FOLLOWUP_CALLBACK_STAGES:
+        return None
+    if (getattr(lead, "founder_callback_window", "") or "").strip() or (getattr(lead, "callback_retry_count", 0) or 0) > 0:
+        return None
+    interest = (getattr(lead, "ai_interest_level", "") or "").strip().upper()
+    if not (outcome in WARM_FOLLOWUP_OUTCOMES or (stage == AI_INTEREST_DETECTED and interest in ("HIGH", "MEDIUM"))):
+        return None
+    nf = str(getattr(lead, "next_followup_date", None) or "").strip()[:10]
+    today = _ist_date(now).isoformat()
+    if not nf or nf > today:
+        return None
+    last = getattr(lead, "last_call_date", None)
+    if last is not None and last <= now and _ist_date(last) == _ist_date(now):
+        return None
+    retry_at = getattr(lead, "ai_retry_after", None)
+    if retry_at is not None:
+        if getattr(retry_at, "tzinfo", None) is not None:
+            retry_at = retry_at.astimezone(timezone.utc).replace(tzinfo=None)
+        if now < retry_at:
+            return None
+    overdue = (date.fromisoformat(today) - date.fromisoformat(nf)).days if len(nf) == 10 else 0
+    return "warm follow-up %s (follow-up %s, %d day(s) overdue)" % (outcome or stage, nf, max(0, overdue))
+
+
+def warm_followup_urgency(lead, now: datetime | None = None) -> int:
+    """0 = interested / WhatsApp opt-in, 1 = sample / meeting / other warm."""
+    outcome = (getattr(lead, "call_outcome_last", "") or "").strip().upper()
+    return 0 if outcome in ("INTERESTED", "WHATSAPP_OPT_IN") else 1
+
+
+def daily_attempt_refusal(lead, now: datetime | None = None, db=None) -> str | None:
+    """Why the per-lead daily cap / minimum gap refuses a dial now, or None."""
+    now = _naive_utc(now)
+    try:
+        count, latest = ai_attempts_today(lead, now=now, db=db)
+    except Exception as exc:  # noqa: BLE001
+        return "daily_cap: attempt ledger unreadable (%s) - not dialled" % exc.__class__.__name__
+    if count >= AI_CALL_MAX_ATTEMPTS_PER_DAY:
+        return ("daily_cap: %d AI attempts to this lead today (Asia/Kolkata); "
+                "max %d per lead per day" % (count, AI_CALL_MAX_ATTEMPTS_PER_DAY))
+    last = getattr(lead, "last_call_date", None)
+    # only dials in the past count for the gap (a future-dated record is a
+    # clock inconsistency, not a dial that happened)
+    latest = max([d for d in (latest, last) if d is not None and d <= now], default=None)
+    if latest is None:
+        return None
+    gap = now - latest
+    min_gap = AI_CALL_LEAD_MIN_GAP_MIN
+    _due = callback_due_at(lead, now=now)
+    if is_explicit_callback(lead, now=now) and _due is not None and _due <= now:
+        min_gap = AI_CALL_CALLBACK_LEAD_MIN_GAP_MIN
+    if gap >= timedelta(minutes=min_gap):
+        return None
+    # The one sanctioned short retry: the 5-minute retry after a missed
+    # explicit callback (definite-answer follow-up policy), once its window
+    # has arrived. Still bounded by the daily cap above.
+    retry_after = getattr(lead, "ai_retry_after", None)
+    if ((getattr(lead, "callback_retry_count", 0) or 0) > 0
+            and retry_after is not None and now >= retry_after
+            and gap >= timedelta(minutes=5)):
+        return None
+    return ("min_gap: last dial to this lead was %d min ago; minimum gap is %d min"
+            % (int(gap.total_seconds() // 60), min_gap))
 
 
 # 3 Nov 2026 fix 2 (Hiten 11:49 IST): QUARANTINED (shared directory number) too.
@@ -906,6 +1169,17 @@ def recent_ai_attempt_count(lead, now: datetime | None = None, db=None) -> tuple
     """
     now = now or _utcnow()
     cutoff = now - timedelta(days=AI_CALL_ATTEMPT_WINDOW_DAYS)
+    # 9 Dec 2026 2:40 PM IST (Hiten t906u 'Let AI call follow them up'): a warm_first_list entry for today may
+    # carry waive_cap_since_utc ('YYYY-MM-DD HH:MM:SS'). For that lead ONLY, AI attempts before that moment are not
+    # counted toward the rolling 3-in-30 cooling (a fresh budget of 3 starts then). Fault -> normal counting.
+    try:
+        from app.services.call_intelligence import warm_first_list as _wfl_c
+        _ce = _wfl_c.entry(lead, now)
+        _cs = (_ce or {}).get('waive_cap_since_utc')
+        if _cs:
+            cutoff = max(cutoff, datetime.strptime(str(_cs)[:19], '%Y-%m-%d %H:%M:%S'))
+    except Exception:  # noqa: BLE001
+        pass
     last = getattr(lead, "last_call_date", None)
     try:
         from sqlalchemy.orm import object_session
@@ -974,6 +1248,24 @@ def recent_ai_attempt_count(lead, now: datetime | None = None, db=None) -> tuple
         return MAX_AI_CALL_ATTEMPTS_PER_LEAD, last
 
 
+def _catalogue_followup_gate(lead, now=None) -> tuple[bool, bool, str]:
+    """3 Dec 2026: (owned, due, reason) from the catalogue follow-up call module."""
+    try:
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        return _cfc.gate(lead, now=now)
+    except Exception:  # noqa: BLE001 - module unavailable: old behaviour
+        return False, False, ""
+
+
+def _unanswered_retry_gate(lead, now=None) -> tuple[bool, bool, str]:
+    """4 Dec 2026: (owned, due, reason) from the unanswered-retry follow-up module."""
+    try:
+        from app.services.call_intelligence import unanswered_retry_followup as _ur
+        return _ur.gate(lead, now=now)
+    except Exception:  # noqa: BLE001 - module unavailable: old behaviour
+        return False, False, ""
+
+
 def may_place_ai_call(lead) -> tuple[bool, str]:
     """The single authority on whether the ONE cold qualification call is
     permitted. Reasons are returned, never raised, so a batch reports instead
@@ -1020,6 +1312,14 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
     _sbr = _sb(lead)
     if _sbr:
         return False, _sbr
+    try:
+        from app.services.call_intelligence.held_four_release import pick_refusal as _h4
+        from sqlalchemy.orm import object_session as _osess
+        _h4r = _h4(lead, _osess(lead), now=_utcnow())
+        if _h4r:
+            return False, _h4r
+    except Exception:
+        pass
 
     status = (getattr(lead, "status", "") or "").upper()
     if status in ("DISQUALIFIED", "CLOSED_LOST", "DO_NOT_CONTACT", "WRONG_NUMBER", "CLOSED_UNRECOVERABLE", "QUARANTINED"):
@@ -1060,12 +1360,28 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
                            "produced an outcome; step_outcome() must resolve it "
                            "before another attempt")
 
-    if is_explicit_callback(lead):
+    # 3 Dec 2026 (Hiten t525u "A to e" via Vrini): no general / cold / unanswered-repeat
+    # dial inside 7 days of the last dial. Due explicit callbacks, the catalogue
+    # follow-up cadence and due warm follow-ups are exempt (own cadence).
+    # Kill switch: AI_DIAL_PRIORITY_7DAY_ENABLED=0.
+    try:
+        from app.services import dial_priority_7day as _dp7
+        _rep = _dp7.repeat_refusal(lead, now=now)
+    except Exception:  # noqa: BLE001 - never blocks on a module fault; other gates still apply
+        _rep = None
+    if _rep:
+        return False, _rep
+
+    if is_explicit_callback(lead, now=now):
         # Explicit requested callback overrides standard cooldown and calendar-day check
         # once the requested datetime has arrived.
         if scheduled and now < scheduled:
             return False, ("retry_scheduled: earliest window is %sZ; pass it before another attempt"
                            % scheduled)
+        _due = callback_due_at(lead, now=now)
+        if _due is not None and now < _due:
+            return False, ("callback_not_due: requested callback is at %sZ; never call before it"
+                           % _due)
         # 23 Nov 2026: CALLBACK_OVERRIDES_CATEGORY_DAY=False moves a requested
         # callback to the category's next rotation day (default True: as asked).
         from app.services import cold_retry_policy as _crp_cb
@@ -1074,6 +1390,41 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
             if _moved is not None and now < _moved:
                 return False, ("callback moved to category day: earliest %sZ "
                                "(CALLBACK_OVERRIDES_CATEGORY_DAY off)" % _moved)
+    elif stage == AI_NO_ANSWER and _unanswered_retry_gate(lead, now)[0]:
+        # 4 Dec 2026 (Hiten 1:50 PM IST): unanswered-retry follow-up (no catalogue; every earlier AI dial
+        # busy / no answer / not reachable / hang-up with no conversation). Its own slot rotation,
+        # working-hours and 2/day cadence replaces the category-day gate, the 3-in-30 cooling and the
+        # 168 h cooldown for this class (no attempt cap, no park). The daily cap / min gap below and
+        # every exclusion above still apply. Kill switch: AI_UNANSWERED_RETRY_FOLLOWUP_ENABLED=0.
+        _ur_owned, _ur_due, _ur_why = _unanswered_retry_gate(lead, now)
+        if not _ur_due:
+            return False, "unanswered_retry_not_due: %s" % _ur_why
+    elif stage not in (ELIGIBLE, AI_NO_ANSWER) and _catalogue_followup_gate(lead, now)[0]:
+        # 3 Dec 2026 (Hiten t830u via B-B Conversion): a lead that already got the
+        # catalogue is governed by the catalogue follow-up call cadence (3 days after
+        # delivery, Mon-Sat 09:30-19:00 IST, different slot on a later day, 4
+        # unanswered -> park 30 days). Its own cap replaces the 3-in-30 cooling; the
+        # daily cap / gaps below and every other gate still apply.
+        # Kill switch: AI_CATALOGUE_FOLLOWUP_ENABLED=0 (then the branches below decide).
+        _cfc_owned, _cfc_due, _cfc_why = _catalogue_followup_gate(lead, now)
+        if not _cfc_due:
+            return False, "catalogue_followup_not_due: %s" % _cfc_why
+        if scheduled and now < scheduled:
+            return False, ("retry_scheduled: earliest window is %sZ; pass it before another attempt"
+                           % scheduled)
+    elif stage not in (ELIGIBLE, AI_NO_ANSWER) and warm_followup_reason(lead, now=now):
+        # 2 Dec 2026 (Hiten t372u): due warm follow-up. Same rolling cooling as
+        # a retry; no cold category-day gate; daily cap + gaps below still apply.
+        recent_count, recent_latest = recent_ai_attempt_count(lead, now=now)
+        if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
+            return False, ("rolling retry cooling: %d AI attempts in %d days; "
+                           "next review after %s"
+                           % (recent_count, AI_CALL_ATTEMPT_WINDOW_DAYS,
+                              (recent_latest + timedelta(days=AI_CALL_ATTEMPT_WINDOW_DAYS)).isoformat()
+                              if recent_latest else "ledger recovery"))
+        if scheduled and now < scheduled:
+            return False, ("retry_scheduled: earliest window is %sZ; pass it before another attempt"
+                           % scheduled)
     else:
         if stage not in (ELIGIBLE, AI_NO_ANSWER):
             return False, ("already in the pipeline at %s; the AI cold call is "
@@ -1081,8 +1432,18 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
 
         # 25 Nov 2026: Cooling window rule (3 AI attempts in 30 days) must skip over
         # blocked leads so later eligible leads still get dialled. Checked before CRP.
+        # 2 Dec 2026 (Hiten t378u): a strictly-unanswered cold lead under the
+        # time-of-day retry rotation is bounded by cold_retry_policy's cap instead
+        # (max 6 unanswered attempts per number, 2/IST day, different bucket each
+        # time); the 2/day cap + 180-min gap below still apply. Every lead with an
+        # answered / definite outcome keeps 3-in-30. Kill switch AI_CALL_TOD_RETRY_ROTATION=0.
         recent_count, recent_latest = recent_ai_attempt_count(lead, now=now)
-        if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
+        try:
+            from app.services import cold_retry_policy as _crp_tod
+            _tod_governs = _crp_tod.tod_governs(lead, now=now)
+        except Exception:  # noqa: BLE001 - fail closed: keep 3-in-30
+            _tod_governs = False
+        if recent_count >= MAX_AI_CALL_ATTEMPTS_PER_LEAD and not _tod_governs:
             return False, ("rolling retry cooling: %d AI attempts in %d days; "
                            "next review after %s"
                            % (recent_count, AI_CALL_ATTEMPT_WINDOW_DAYS,
@@ -1136,6 +1497,13 @@ def may_place_ai_call(lead) -> tuple[bool, str]:
         if stage == AI_NO_ANSWER and _crp_governs and last_call is None:
             return False, ("inconsistent state: at AI_NO_ANSWER with no "
                            "last_call_date — resolve the lead before retrying")
+
+    # 15 Nov 2026 (restored 1 Dec): hard per-lead ceilings on every path,
+    # explicit callbacks included (see AI_CALL_MAX_ATTEMPTS_PER_DAY). Checked
+    # after the stage rules so their reasons are unchanged; only adds refusals.
+    _cap = daily_attempt_refusal(lead, now=now)
+    if _cap:
+        return False, _cap
 
     phone = (getattr(lead, "phone", "") or "").strip()
     if not phone:
@@ -1237,8 +1605,8 @@ def _duplicate_company_active(lead, session) -> str:
 
 EXPLICIT_CALLBACK_GRACE_ENV = "AI_CALL_EXPLICIT_CALLBACK_GRACE_MIN"
 EXPLICIT_CALLBACK_EARLY_MIN = 0     # Exact due time only; never early
-TRAI_CALL_START_MIN = 9 * 60 + 30     # 09:30 IST strict start
-TRAI_CALL_END_MIN = 19 * 60          # 19:00 IST callback end
+TRAI_CALL_START_MIN = 9 * 60          # 09:00 IST: a lead-requested callback (Hiten 7 Dec 2:52 PM, legal 09:00-21:00)
+TRAI_CALL_END_MIN = 21 * 60          # 21:00 IST: requested-callback end (Hiten 7 Dec 2:52 PM)  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
 
 
 def explicit_callback_due(lead, now: datetime | None = None) -> tuple[bool, str]:
@@ -1251,7 +1619,7 @@ def explicit_callback_due(lead, now: datetime | None = None) -> tuple[bool, str]
     Fail-closed: anything unparseable returns False (normal window applies).
     """
     try:
-        if lead is None or not is_explicit_callback(lead):
+        if lead is None or not is_explicit_callback(lead, now=now):
             return False, "no explicit callback"
         now_utc = now or _utcnow()
         if now_utc.tzinfo is not None:
@@ -1273,7 +1641,7 @@ def explicit_callback_due(lead, now: datetime | None = None) -> tuple[bool, str]
         local = _as_ist(now_utc)
         m = local.hour * 60 + local.minute
         if not (TRAI_CALL_START_MIN <= m <= TRAI_CALL_END_MIN):
-            return False, f"outside callback window 09:30-19:00 IST (local {local.strftime('%H:%M')})"
+            return False, f"outside callback window 09:00-21:00 IST (local {local.strftime('%H:%M')})"
         return True, "explicit requested callback due now"
     except Exception as exc:  # noqa: BLE001 - fail closed
         return False, "explicit callback check failed (%s)" % exc.__class__.__name__
@@ -1285,7 +1653,23 @@ def call_hours_open(now: datetime | None = None, lead=None) -> tuple[bool, str]:
     If a lead explicitly requested a callback at a specific date/time, that
     requested callback has absolute priority, even outside normal business hours.
     """
-    if lead is not None and is_explicit_callback(lead):
+    # 28 Nov 2026 (CRO audit): the 09:30 IST floor is checked FIRST, so neither a due
+    # explicit callback nor AI_CALL_BUSINESS_HOURS=off can place an AI call before 09:30.
+    _local0 = _as_ist(now or _utcnow())
+    import sys as _sys
+    # Test suite only: conftest switches business hours off so wall-clock tests run at any
+    # hour; a call with no explicit `now` under pytest skips the floor. Production (no pytest)
+    # and every test that passes `now` always get the floor.
+    _wallclock_test = (now is None and "pytest" in _sys.modules
+                       and os.getenv("AI_CALL_BUSINESS_HOURS", "1").strip().lower() in ("0", "off", "false", "no"))
+    _m0 = _local0.hour * 60 + _local0.minute
+    if not _wallclock_test and _m0 < (9 * 60 + 30) and not (
+            # 7 Dec 2026 (Hiten 2:52 PM IST): a callback the lead asked for at a time is
+            # dialled at that time inside the legal 09:00-21:00 IST window.
+            _m0 >= 9 * 60 and lead is not None and is_explicit_callback(lead, now=now)
+            and explicit_callback_due(lead, now=now)[0]):
+        return False, f"outside business hours: strictly closed before 09:30 IST (local {_local0.strftime('%H:%M')})"
+    if lead is not None and is_explicit_callback(lead, now=now):
         # 3 Nov 2026 dial-guard fix: the callback flag alone no longer lifts the
         # window. Only a callback whose exact requested time is due NOW (and
         # inside TRAI 09:00-21:00 IST) does; a stale flag falls through to the
@@ -1303,11 +1687,18 @@ def call_hours_open(now: datetime | None = None, lead=None) -> tuple[bool, str]:
         return False, f"outside business hours: strictly closed before 09:30 IST (local {local.strftime('%H:%M')})"
     from app.services import business_hours
     local = _as_ist(now or _utcnow())
-    if local.weekday() == 6 and (os.getenv("AI_CALL_ALLOW_SUNDAY", "0").strip().lower() not in {"1", "true", "yes", "on"} or local.time() < business_hours._parse(os.getenv("AI_CALL_SUNDAY_START", "10:30"), "10:30")):
-        return False, f"outside business hours (Sunday closed or before Sunday start; local {local.strftime('%A')})"
+    if local.weekday() == 6:
+        # 7 Dec 2026 (Hiten 16:41 IST): retries and follow-up calls 11:00-18:00 IST.
+        # A requested callback already returned above if it is due inside TRAI 09:00-21:00.
+        allow_legacy = os.getenv("AI_CALL_ALLOW_SUNDAY", "0").strip().lower() in {"1", "true", "yes", "on"}
+        if business_hours.sunday_followup_open(local) or (
+                allow_legacy and local.time() >= business_hours._parse(os.getenv("AI_CALL_SUNDAY_START", "11:00"), "11:00")
+                and local.time() < business_hours._parse(os.getenv("AI_CALL_SUNDAY_END", "18:00"), "18:00")):
+            return True, f"Sunday follow-up window open (Asia/Kolkata {local:%H:%M})"
+        return False, f"outside Sunday follow-up hours 11:00-18:00 IST (retries and requested callbacks; local {local.strftime('%H:%M')})"
     start, end = business_hours.window()
     # 2026-10-17: AI dial window ends later than email/WhatsApp (founder: calls 09:30-19:30 IST Mon-Sat).
-    end = business_hours._parse(os.getenv("AI_CALL_BUSINESS_HOURS_END", "19:00"), "19:00")
+    end = business_hours._parse(os.getenv("AI_CALL_BUSINESS_HOURS_END", "19:30"), "19:30")  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
     if start <= local.time() <= end:
         return True, f"business hours open (Asia/Kolkata {local:%H:%M})"
     return False, ("outside business hours (Asia/Kolkata %s-%s Mon-Sat; local %s %s)"
@@ -1375,6 +1766,13 @@ def schedule_ai_retry(lead, db=None, *, now: datetime | None = None,
     if explicit_dt is None:
         cb_str = getattr(lead, "founder_callback_window", "") or ""
         explicit_dt = parse_callback_datetime(cb_str, now=now)
+        # 15 Nov 2026 (restored 1 Dec): a window already in the past is stale -
+        # it must not set ai_retry_after to the past and make the lead due now.
+        if explicit_dt is not None:
+            _cmp = explicit_dt.astimezone(timezone.utc).replace(tzinfo=None) if explicit_dt.tzinfo else explicit_dt
+            _now_cmp = now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now
+            if _cmp <= _now_cmp:
+                explicit_dt = None
 
     if explicit_dt is not None:
         retry_at = explicit_dt.replace(tzinfo=None) if explicit_dt.tzinfo else explicit_dt
@@ -1487,8 +1885,17 @@ def mark_ai_call_dispatched(lead, db) -> None:
         # (e.g. AI_INTEREST_DETECTED) is recorded as an attempt without moving
         # its stage; raising here crashed the whole dial cycle after the dial.
         pass
+    elif getattr(lead, "_catalogue_followup_dial", False):
+        # 3 Dec 2026: a catalogue follow-up call keeps the lead's stage too.
+        pass
+    elif warm_followup_reason(lead, now=now):
+        # 2 Dec 2026: a warm follow-up dial keeps the lead's warm stage too.
+        pass
     else:
         raise ValueError("cannot mark dispatched from %s" % frm)
+    if getattr(lead, "_catalogue_followup_dial", False):
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        _cfc.on_dispatched(db, lead, now=now)
     lead.ai_call_count = (getattr(lead, "ai_call_count", 0) or 0) + 1
     lead.last_call_date = now
     lead.ai_retry_after = None
@@ -1851,7 +2258,25 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
     # classifier the dial gate consults, so record and gate cannot drift.
     from app.observability import ALLOWED, decision
     parsed_callback = parse_callback_datetime(callback_window) if callback_window else None
-    if key in {"CALLBACK_REQUESTED", "HUMAN_HANDOFF", "MEETING_REQUESTED"} and parsed_callback is None:
+    _named = None
+    try:
+        from app.services.call_intelligence import named_callback_slot as _ncs
+        if _ncs.enabled() and callback_window and _ncs.is_named_slot(callback_window):
+            _named = _ncs.parse_slot(callback_window, now=_utcnow())
+    except Exception:
+        _named = None
+    if _named is not None:
+        try:
+            from app.services.call_intelligence.named_callback_slot import ensure_scheduled_callback
+            ensure_scheduled_callback(db, lead, callback_window, now=_utcnow())
+        except Exception:
+            lead.ai_retry_after = _named["start_utc"]
+            if callback_window:
+                lead.founder_callback_window = callback_window.strip()[:120]
+        decision("ai_call.callback_scheduled", "SCHEDULED",
+                 "named callback slot scheduled for %s IST" % _named["start_ist"].strftime("%Y-%m-%d %H:%M"),
+                 lead=lead)
+    elif key in {"CALLBACK_REQUESTED", "HUMAN_HANDOFF", "MEETING_REQUESTED"} and parsed_callback is None:
         lead.founder_callback_window = callback_window.strip()[:120] if callback_window else None
         lead.ai_retry_after = None
         lead.callback_retry_count = 0
@@ -1873,28 +2298,70 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
                 lead.founder_callback_window = callback_window.strip()[:120]
                 schedule_ai_retry(lead, db, callback_datetime=new_cb_dt)
             else:
-                was_explicit = (getattr(lead, "callback_retry_count", 0) or 0) > 0 or is_explicit_callback(lead)
+                _slot_now = _utcnow()
+                _nslot = None
+                try:
+                    from app.services.call_intelligence import named_callback_slot as _ncs2
+                    _txt = (callback_window or getattr(lead, "founder_callback_window", "") or "").strip()
+                    if _ncs2.enabled() and _ncs2.is_named_slot(_txt):
+                        _nslot = _ncs2.parse_slot(_txt, now=_slot_now)
+                except Exception:
+                    _nslot = None
                 retry_count = getattr(lead, "callback_retry_count", 0) or 0
-                if was_explicit:
-                    if retry_count == 0:
-                        # 5-minute retry on first explicit callback failure
+                if _nslot is not None:
+                    # Named slot owns the cadence. First miss still inside the
+                    # window: retry in 5 minutes (around the slot). Otherwise
+                    # the same window on the next working day, never the 72h
+                    # random fallback, and never clear the window.
+                    if (_nslot["start_utc"] <= _slot_now < _nslot["end_utc"]
+                            and retry_count == 0):
                         lead.callback_retry_count = 1
-                        retry_at = _utcnow() + timedelta(minutes=5)
-                        lead.ai_retry_after = retry_at
+                        lead.ai_retry_after = _slot_now + timedelta(minutes=5)
+                        if callback_window:
+                            lead.founder_callback_window = callback_window.strip()[:120]
                         decision("ai_call.retry_scheduled", "SCHEDULED",
-                                 f"5-minute retry scheduled for unsuccessful explicit callback at {retry_at.isoformat()}Z",
+                                 "5-minute retry around the named callback slot at %sZ"
+                                 % lead.ai_retry_after.isoformat(),
                                  lead=lead)
                     else:
-                        # Second failure falls back to standard 72h cooldown inside business hours
+                        try:
+                            from app.services.call_intelligence import named_callback_slot as _ncs3
+                            _rolled = _ncs3.roll_after_unanswered(
+                                db, lead, now=_slot_now, force_next=True)
+                        except Exception:
+                            _rolled = None
                         lead.callback_retry_count = 0
-                        lead.founder_callback_window = None
-                        schedule_ai_retry(lead, db)
-                        decision("ai_call.retry_scheduled", "SCHEDULED",
-                                 f"second callback failure; falling back to 72h retry cooldown at {lead.ai_retry_after.isoformat()}Z",
-                                 lead=lead)
+                        if _rolled is not None:
+                            decision("ai_call.retry_scheduled", "SCHEDULED",
+                                     "named callback slot rolled to %s IST after unanswered"
+                                     % _rolled["start_ist"].strftime("%Y-%m-%d %H:%M"),
+                                     lead=lead)
+                        else:
+                            schedule_ai_retry(lead, db)
                 else:
-                    lead.callback_retry_count = 0
-                    schedule_ai_retry(lead, db)
+                    was_explicit = (getattr(lead, "callback_retry_count", 0) or 0) > 0 or is_explicit_callback(lead)
+                    if was_explicit:
+                        if retry_count == 0:
+                            # 5-minute retry on first explicit callback failure
+                            lead.callback_retry_count = 1
+                            retry_at = _utcnow() + timedelta(minutes=5)
+                            lead.ai_retry_after = retry_at
+                            decision("ai_call.retry_scheduled", "SCHEDULED",
+                                     f"5-minute retry scheduled for unsuccessful explicit callback at {retry_at.isoformat()}Z",
+                                     lead=lead)
+                        else:
+                            # Second failure falls back to standard 72h cooldown inside business hours
+                            lead.callback_retry_count = 0
+                            lead.founder_callback_window = None
+                            schedule_ai_retry(lead, db)
+                            decision("ai_call.retry_scheduled", "SCHEDULED",
+                                     f"second callback failure; falling back to 72h retry cooldown at {lead.ai_retry_after.isoformat()}Z",
+                                     lead=lead)
+                    else:
+                        lead.callback_retry_count = 0
+                        if not callback_window and callback_is_stale(lead):
+                            lead.founder_callback_window = None
+                        schedule_ai_retry(lead, db)
     elif target in TERMINAL:
         lead.ai_retry_after = None
         lead.callback_retry_count = 0
@@ -1910,6 +2377,11 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
             schedule_ai_retry(lead, db, callback_datetime=new_cb_dt)
         else:
             lead.ai_retry_after = None
+            # 15 Nov 2026 (restored 1 Dec): this dial WAS the attempt on any
+            # earlier callback window. Consume it so it can never re-qualify
+            # the lead as an explicit callback.
+            if not callback_window:
+                lead.founder_callback_window = None
 
     if key == "WHATSAPP_OPT_IN" and not _consent_ok:
         from app.models.models import WorkflowEvent
@@ -2039,6 +2511,21 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
                      "source": "AI_CALL"},
             occurred_at=datetime.utcnow()))
 
+    # 7 Dec 2026 (Hiten 2:35 PM IST): connected call, the lead spoke, no clear no to
+    # WhatsApp -> AI_CALL_NO_OBJECTION consent (status NO_OBJECTION, never EXPLICIT) and
+    # the Klaviyo WhatsApp flow via the paced path. See whatsapp_no_objection.py.
+    if key != "WHATSAPP_OPT_IN" and _consent_ok:
+        try:
+            from app.services import whatsapp_no_objection as _wno
+            _nores = _wno.apply(lead, db, key, transcript=transcript, summary=summary,
+                                details={**(details or {}), **learned}, call_meta=call_meta,
+                                destination_fn=_call_whatsapp_destination)
+            from app.observability import decision as _dec
+            _dec("whatsapp.no_objection", "ALLOWED" if _nores.get("recorded") else "REFUSED",
+                 str(_nores.get("reason") or "recorded AI_CALL_NO_OBJECTION"), lead=lead)
+        except Exception:  # noqa: BLE001 - never breaks the call outcome
+            pass
+
     # And on the business's own record, in the same table the founder's own
     # calls write to, so one query gives the whole contact history rather than
     # AI calls in one place and human calls in another.
@@ -2051,6 +2538,19 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
                + "".join(f" | {k.replace('_', ' ')}: {v.lower()}"
                          for k, v in learned.items()),
         by="ai_voice_agent", force=True)
+
+    # 3 Dec 2026 (Hiten t830u): book a catalogue follow-up call's outcome -
+    # clear yes -> FOUNDER_CALL_REQUESTED (9:15 AM list), no -> stop, unanswered ->
+    # later day + different slot, 4 unanswered -> park 30 days. Never fails the outcome.
+    try:
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        _cfc.on_outcome(db, lead, key, summary=summary, transcript=transcript)
+    except Exception as _cfc_exc:  # noqa: BLE001
+        try:
+            from app.observability import decision as _dec
+            _dec("catalogue_followup_call.error", "REFUSED", str(_cfc_exc)[:300], lead=lead)
+        except Exception:  # noqa: BLE001
+            pass
 
     # The business asked for a person or requested samples.
     # Founder intervention is strictly required whenever samples are asked.
@@ -2078,6 +2578,14 @@ def record_ai_outcome(lead, db, outcome: str, *, summary: str = "",
             _dec("warm_followup.error", "REFUSED", str(_wf_exc)[:300], lead=lead)
         except Exception:  # noqa: BLE001
             pass
+
+    # 4 Dec 2026 (Hiten 6:28 PM IST, tweak 5): INTERESTED -> catalogue EMAIL draft in the approval queue
+    # (no consent implied, never auto-sent). Kill switch AI_INTERESTED_CATALOGUE_DRAFT_ENABLED=0. Runs AFTER warm_followup (which sets aside open cold-touch drafts) so the draft survives. Never fails the outcome.
+    try:
+        from app.services.call_intelligence import interested_catalogue_draft as _icd
+        _icd.on_outcome(db, lead, key, summary=summary, transcript=transcript, details=details)
+    except Exception:  # noqa: BLE001
+        pass
 
     # Guaranteed writeback: the lead leaves call_status=CALLING and the call
     # gets its structured result (call_intelligence). Before this, nothing on

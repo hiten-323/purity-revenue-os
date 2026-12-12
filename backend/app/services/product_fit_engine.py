@@ -5,8 +5,8 @@ Authoritative source for Purity Beans product catalogue, pricing, and fit logic.
 Strict rules:
 1. Live Shopify product data truth (prices, variants, SKUs, inventory).
 2. Never invent prices, discounts, margins, MOQ, or delivery commitments.
-3. Zero chicory in Purica, Purista, Bold, Gourmet Duo.
-4. Ultra Blend contains chicory (Robusta + Chicory blend, agglomerated).
+3. Zero-chicory product statements may name only Bold, Purista and Purica.
+4. Ultra Blend is agglomerated coffee with 70% Robusta coffee and 30% chicory.
 5. Variety Box contains Ultra Blend, hence contains chicory (full disclosure mandatory).
 6. Prima is currently out of stock on Shopify (inventory: 0); recommend Purica or Bold instead.
 7. Never recommend products solely based on business category. Evaluate taste, strength,
@@ -32,7 +32,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": True,
         "in_stock": True,
         "variants": {
-            "50g": {"sku": "PB-PCA-50", "mrp": 299, "price": 299, "weight_g": 50, "container": "Glass Jar"},
+            "50g": {"sku": "PB-PCA-50", "mrp": 329, "price": 299, "weight_g": 50, "container": "Glass Jar"},
             "100g": {"sku": "PB-PCA-100", "mrp": 559, "price": 559, "weight_g": 100, "container": "Glass Jar"}
         },
         "url": "https://www.p3online.in/products/purica-freeze-dried-arabica"
@@ -47,8 +47,8 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": True,
         "in_stock": True,
         "variants": {
-            "50g": {"sku": "PB-PST-50", "mrp": 289, "price": 289, "weight_g": 50, "container": "Glass Jar"},
-            "100g": {"sku": "PB-PST-100", "mrp": 459, "price": 459, "weight_g": 100, "container": "Glass Jar"}
+            "50g": {"sku": "PB-PST-50", "mrp": 319, "price": 289, "weight_g": 50, "container": "Glass Jar"},
+            "100g": {"sku": "PB-PST-100", "mrp": 509, "price": 459, "weight_g": 100, "container": "Glass Jar"}
         },
         "url": "https://www.p3online.in/products/purista-freeze-dried-robusta"
     },
@@ -62,14 +62,14 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": True,
         "in_stock": True,
         "variants": {
-            "50g": {"sku": "PB-BLD-50", "mrp": 215, "price": 215, "weight_g": 50, "container": "Glass Jar"},
-            "100g": {"sku": "PB-BLD-100", "mrp": 329, "price": 329, "weight_g": 100, "container": "Glass Jar"}
+            "50g": {"sku": "PB-BLD-50", "mrp": 239, "price": 215, "weight_g": 50, "container": "Glass Jar"},
+            "100g": {"sku": "PB-BLD-100", "mrp": 369, "price": 329, "weight_g": 100, "container": "Glass Jar"}
         },
         "url": "https://www.p3online.in/products/bold-agglomerated-instant-coffee"
     },
     "ULTRA_BLEND": {
         "family": "Ultra Blend",
-        "description": "80:20 Arabica-chicory blend. Agglomerated granules.",
+        "description": "70% Robusta coffee and 30% chicory. Agglomerated granules.",
         "roast_profile": "Traditional South Indian filter coffee style profile, heavy body with milk, cost-effective.",
         "coffee_type": "Coffee + Chicory Blend",
         "format": "Agglomerated Granules",
@@ -99,7 +99,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "GOURMET_DUO_MINI": {
         "family": "Gourmet Duo Mini",
-        "description": "Purista 50g + Purica 50g. Pure coffee, zero chicory. Free shipping above Rs 399.",
+        "description": "Two-jar assortment: Purista 50g + Purica 50g.",
         "roast_profile": "Complete pure coffee experience (Premium Arabica + Gourmet Robusta).",
         "coffee_type": "Arabica & Robusta Combo",
         "format": "Freeze-Dried Granules (2 x 50g Jars)",
@@ -107,7 +107,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
         "is_pure_coffee": True,
         "in_stock": True,
         "variants": {
-            "combo_2x50g": {"sku": "PB-GOURMET-DUO-50", "mrp": 588, "price": 588, "weight_g": 100, "container": "Box of 2 Jars"}
+            "combo_2x50g": {"sku": "PB-GOURMET-DUO-50", "mrp": 588, "price": 570, "weight_g": 100, "container": "Box of 2 Jars"}
         },
         "url": "https://www.p3online.in/products/gourmet-duo-mini"
     },
@@ -127,7 +127,7 @@ PRODUCT_CATALOGUE: Dict[str, Dict[str, Any]] = {
     },
     "GOURMET_DUO_FULL": {
         "family": "Gourmet Duo Full",
-        "description": "Full Pack: Purista 100g + Purica 100g. Pure coffee, zero chicory. Free shipping above Rs 399.",
+        "description": "Two-jar assortment: Purista 100g + Purica 100g.",
         "roast_profile": "Complete pure coffee experience (100g Arabica + 100g Robusta).",
         "coffee_type": "Arabica & Robusta Combo",
         "format": "Freeze-Dried Granules (2 x 100g Jars)",
@@ -266,7 +266,7 @@ class ProductFitEngine:
             starter_name = "Variety Box (4 x 50g: Purica, Purista, Bold, Ultra Blend)"
             starter_price = 877.0
             starter_url = "https://www.p3online.in/products/variety-box"
-            disclosure = "Ultra Blend is 80:20 Arabica-chicory. Purica, Purista, Bold, and Prima are pure coffee."
+            disclosure = "Ultra Blend is 80% coffee, 20% chicory. Purica, Purista, Bold, and Prima are pure coffee."
 
         return ProductRecommendation(
             primary_sku=var_info["sku"],

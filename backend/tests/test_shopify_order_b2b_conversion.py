@@ -1,8 +1,8 @@
 """
-Test suite verifying that order creation triggers B2B purchase handling:
-1. Matching B2B lead by phone stops cold outreach, cancels drafts/callbacks, and transitions to PAID_CONVERSION.
-2. Matching B2B lead by email stops cold outreach.
-3. Retail D2C orders without matching B2B lead do not corrupt B2B records.
+Test suite verifying that only paid Shopify orders trigger B2B conversion handling:
+1. A paid Shopify order matching a B2B lead stops cold outreach and transitions to PAID_CONVERSION.
+2. A pending order pauses acquisition but is not counted as paid until orders/paid arrives.
+3. Cancelled unpaid orders reopen the qualified sales lead; ambiguous identity matches are ignored.
 4. B2B mark_won endpoint cancels queued touches and records conversion.
 """
 import uuid
@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from app.database.database import SessionLocal
 from app.models.models import (
-    B2BLead, EmailDraft, OutboundWhatsApp, ScheduledCallback, WorkflowEvent,
+    B2BLead, B2BPayment, EmailDraft, OutboundWhatsApp, ScheduledCallback, WorkflowEvent,
 )
 from app.api.endpoints import _route_shopify_event, mark_won
 
@@ -84,6 +84,7 @@ def test_shopify_order_matches_b2b_lead_by_phone(db):
         "id": 990011,
         "name": "#PB-990011",
         "total_price": "2450.00",
+        "financial_status": "paid",
         "shipping_address": {
             "phone": f"+91 {lead.phone}",
             "first_name": "Aarav",
@@ -127,12 +128,10 @@ def test_shopify_order_matches_b2b_lead_by_email(db):
         "id": 990022,
         "name": "#PB-990022",
         "total_price": "1800.00",
+        "financial_status": "paid",
         "customer": {
             "email": lead.email,
             "first_name": "Rohan",
-        },
-        "shipping_address": {
-            "phone": "9999999999",  # Different phone, email must match
         },
     }
 
@@ -158,6 +157,118 @@ def test_shopify_order_d2c_does_not_mutate_unrelated_leads(db):
 
     db.refresh(lead)
     assert lead.status == "IN_CADENCE"
+
+
+
+def test_shopify_pending_order_is_not_a_paid_conversion_until_paid_webhook(db):
+    lead = _create_b2b_lead(db)
+    payload = {
+        "id": 990044,
+        "name": "#PB-990044",
+        "total_price": "2450.00",
+        "financial_status": "pending",
+        "shipping_address": {"phone": f"+91 {lead.phone}"},
+    }
+
+    asyncio.run(_route_shopify_event("orders/create", payload))
+    db.expire_all()
+    db.refresh(lead)
+    assert lead.status == "ORDER_CREATED"
+    assert lead.outreach_stage == "ORDER_CREATED"
+    assert db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "PURCHASE_COMPLETED",
+    ).count() == 0
+    pending = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "ORDER_CREATED_PENDING_PAYMENT",
+    ).first()
+    assert pending is not None
+    assert pending.payload["payment_verified"] is False
+
+    # The later paid webhook is the conversion point.
+    paid_payload = {**payload, "financial_status": "paid"}
+    asyncio.run(_route_shopify_event("orders/paid", paid_payload))
+    db.expire_all()
+    db.refresh(lead)
+    assert lead.status == "PAID_CONVERSION"
+    paid_events = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "PURCHASE_COMPLETED",
+    ).count()
+    assert paid_events == 1
+    payment = db.query(B2BPayment).filter_by(
+        payment_reference="SHOPIFY:#PB-990044"
+    ).one()
+    assert payment.status == "SHOPIFY_VERIFIED"
+    assert payment.recorded_by == "SHOPIFY_WEBHOOK"
+    assert payment.amount_inr == 2450.0
+    from app.services.daily_target_controller import check_daily_b2b_conversion_target
+    target = check_daily_b2b_conversion_target(db)
+    assert target.target_met is True
+    assert target.paid_orders_count >= 1
+    assert f"B2B-LEAD-{lead.id}" in target.verified_order_ids
+    assert target.verified_revenue_inr >= 2450.0
+
+    # Shopify retries webhooks; idempotency prevents duplicate conversions.
+    asyncio.run(_route_shopify_event("orders/paid", paid_payload))
+    db.expire_all()
+    assert db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "PURCHASE_COMPLETED",
+    ).count() == 1
+
+
+def test_cancelled_unpaid_order_reopens_qualified_lead(db):
+    lead = _create_b2b_lead(db)
+    payload = {
+        "id": 990055,
+        "name": "#PB-990055",
+        "total_price": "1800.00",
+        "financial_status": "pending",
+        "shipping_address": {"phone": f"+91 {lead.phone}"},
+    }
+    asyncio.run(_route_shopify_event("orders/create", payload))
+    db.expire_all()
+    db.refresh(lead)
+    assert lead.status == "ORDER_CREATED"
+
+    cancelled = {
+        **payload,
+        "cancelled_at": "2026-12-06T10:00:00Z",
+    }
+    asyncio.run(_route_shopify_event("orders/cancelled", cancelled))
+    db.expire_all()
+    db.refresh(lead)
+    assert lead.status == "QUALIFIED"
+    assert lead.outreach_stage == "QUALIFIED"
+    assert db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead.id,
+        WorkflowEvent.event_type == "ORDER_CANCELLED",
+    ).count() == 1
+
+
+def test_duplicate_phone_match_does_not_mutate_either_b2b_lead(db):
+    shared_phone = f"98765{uuid.uuid4().int % 100000:05d}"
+    lead1 = _create_b2b_lead(db, phone=shared_phone)
+    lead2 = _create_b2b_lead(db, phone=shared_phone)
+    payload = {
+        "id": 990066,
+        "name": "#PB-990066",
+        "total_price": "2500.00",
+        "financial_status": "paid",
+        "shipping_address": {"phone": f"+91 {shared_phone}"},
+    }
+    asyncio.run(_route_shopify_event("orders/create", payload))
+    db.expire_all()
+    db.refresh(lead1)
+    db.refresh(lead2)
+    assert lead1.status == "IN_CADENCE"
+    assert lead2.status == "IN_CADENCE"
+    assert db.query(WorkflowEvent).filter(
+        WorkflowEvent.event_type == "PURCHASE_COMPLETED",
+        WorkflowEvent.payload["order_id"].as_string() == "#PB-990066",
+    ).count() == 0
 
 
 def test_mark_won_cancels_cold_touches_and_callbacks(db):

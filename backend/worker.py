@@ -15,6 +15,7 @@ Default: AUTO_OUTREACH_ENABLED=0 / SMART_OUTREACH_ENABLED=0 so merge != live sen
 """
 import logging
 import os
+import re
 import sys
 import time
 
@@ -22,6 +23,28 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from app.observability import setup_logging  # noqa: E402
 
 setup_logging("worker")
+
+
+def _safe_ai_call_refusal_reason(reason) -> str:
+    """Sanitize refusal text before it reaches logs (no credentials or full phones)."""
+    text = str(reason or "unspecified refusal")
+    text = re.sub(r"(?i)\b(?:sk-[A-Za-z0-9_-]{8,}|key_[A-Za-z0-9_-]{8,}|cur_[A-Za-z0-9_-]{8,})\b",
+                  "[credential redacted]", text)
+    text = re.sub(r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+",
+                  r"\1=[REDACTED]", text)
+    text = re.sub(r"(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
+                  "[phone redacted]", text)
+    return text[:300]
+
+
+def _log_ai_call_refusals(cycle: dict, phase: str = "cycle") -> None:
+    for item in cycle.get("refused") or []:
+        if not isinstance(item, dict):
+            continue
+        logging.warning(
+            "ai call candidate refused: phase=%s lead_id=%s reason=%s",
+            phase, item.get("lead_id"), _safe_ai_call_refusal_reason(item.get("reason")),
+        )
 
 
 def _flag_on(name: str, default: str = "0") -> bool:
@@ -213,6 +236,7 @@ if __name__ == "__main__":
                         cycle.get("considered"), cycle.get("dialed"),
                         len(cycle.get("refused") or []),
                     )
+                    _log_ai_call_refusals(cycle, phase="cycle")
                 else:
                     logging.info("ai call cycle disabled (set AUTO_AI_CALLING_ENABLED=1 after approval)")
             except Exception as e:
@@ -258,6 +282,7 @@ if __name__ == "__main__":
 
             try:
                 # 28 Nov 2026: Automated hourly/nightly call learning snapshot
+                from datetime import datetime
                 global _last_learning_hour
                 _now_h = datetime.utcnow().strftime("%Y-%m-%d-%H")
                 if '_last_learning_hour' not in globals() or _last_learning_hour != _now_h:
@@ -308,12 +333,13 @@ if __name__ == "__main__":
                     if _armed_t() and _hp.may_dial():
                         _c = _run_t(_tdb)
                         _hp.record_dial_attempt(bool(_c.get("dialed")))
-                        if _c.get("dialed"):
+                        if _c.get("dialed") or _c.get("refused"):
                             logging.info(
                                 "ai call tick: considered=%s dialed=%s refused=%s",
                                 _c.get("considered"), _c.get("dialed"),
                                 len(_c.get("refused") or []),
                             )
+                        _log_ai_call_refusals(_c, phase="tick")
                 except Exception as e:
                     _tdb.rollback()
                     logging.error("ai call tick failed: %s", e)

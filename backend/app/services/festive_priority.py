@@ -69,8 +69,37 @@ DAY_OF_WEEK_CATEGORY: dict[int, str] = {
     2: "horeca",               # Wednesday: HoReCa and caterers
     3: "gifting",              # Thursday: offices and corporate gifting
     4: "exports_institutional",# Friday: export importers
-    5: "other_corporate",      # Saturday: follow-ups on the week's warm replies
+    5: "saturday_focus",       # Saturday: institutions/schools/clinics/bakeries/offices & warm follow-ups
 }
+
+# 2 Dec 2026 (Hiten t372u, funnel fix 3): the auto focus follows
+# config/category_call_days.json (the same file the calling day-gate uses), so
+# calling, email and focus boosts cannot drift. Group -> focus-category name:
+_CALL_DAYS_GROUP_TO_FOCUS = {
+    "distributor": "distributor", "retail_chains": "retail_chains", "horeca": "horeca",
+    "offices_gifting": "gifting", "exports": "exports_institutional",
+    "saturday_focus": "saturday_focus",
+}
+
+
+def _call_days_focus_for_weekday(weekday: int) -> str | None:
+    """Focus category for an IST weekday from category_call_days.json, or None."""
+    try:
+        from app.services import cold_retry_policy as _crp
+        for grp in (_crp.config().get("days") or {}):
+            if _crp.group_day(grp) == weekday:
+                return _CALL_DAYS_GROUP_TO_FOCUS.get(grp)
+    except Exception:  # noqa: BLE001 - fall back to the static map
+        return None
+    return None
+
+
+def _call_days_keys(group: str) -> set[str]:
+    try:
+        from app.services import cold_retry_policy as _crp
+        return {str(k).strip().lower() for k in ((_crp.config().get("categories") or {}).get(group) or [])}
+    except Exception:  # noqa: BLE001
+        return set()
 
 CATEGORY_KEYWORDS: dict[str, set[str]] = {
     "institutions": {
@@ -105,7 +134,14 @@ CATEGORY_KEYWORDS: dict[str, set[str]] = {
     "other_corporate": {
         "corporate_office", "corporate", "office_pantry", "retail_kirana",
         "kirana_store", "grocery", "retail", "general", "other"
-    }
+    },
+    # 2 Dec 2026: Saturday group of category_call_days.json (merged with the
+    # live config keys in is_category_match).
+    "saturday_focus": {
+        "institutional_buyer", "institution", "institutions", "school", "college",
+        "university", "institute", "coaching", "clinic", "hospital", "healthcare",
+        "bakery", "corporate_office", "office_pantry", "warm_followup"
+    },
 }
 
 GIFTING_NAME_RE = re.compile(
@@ -151,7 +187,9 @@ def festive_rank(lead_or_key) -> int:
 def active_focus_category(now=None) -> str:
     """Return the active focus category:
     1. Reads environment variable CATEGORY_FOCUS (e.g. 'gifting', 'distributor', 'horeca', 'retail_chains', 'exports_institutional').
-    2. If 'auto' (default), maps to current IST day of week (Monday=distributor, Tuesday=retail_chains, Wednesday=gifting, Thursday=horeca, Friday=exports_institutional, Saturday=other_corporate).
+    2. If 'auto' (default), maps the current IST day of week through config/category_call_days.json
+       (Monday=distributor, Tuesday=retail_chains, Wednesday=horeca, Thursday=gifting,
+       Friday=exports_institutional, Saturday=saturday_focus; static DAY_OF_WEEK_CATEGORY fallback).
     3. If 'none' or 'off', returns empty string (no daily single-category boost; standard festive order applies).
     """
     cfg = (os.getenv("CATEGORY_FOCUS", "auto") or "auto").strip().lower()
@@ -168,7 +206,7 @@ def active_focus_category(now=None) -> str:
     if cfg == "auto":
         ist_now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Asia/Kolkata"))
         weekday = ist_now.weekday()
-        return DAY_OF_WEEK_CATEGORY.get(weekday, "distributor")
+        return _call_days_focus_for_weekday(weekday) or DAY_OF_WEEK_CATEGORY.get(weekday, "distributor")
     return ""
 
 
@@ -176,7 +214,11 @@ def is_category_match(lead, category_name: str) -> bool:
     """Check if lead belongs to the target category."""
     if not category_name:
         return False
-    kw_set = CATEGORY_KEYWORDS.get(category_name, set())
+    kw_set = set(CATEGORY_KEYWORDS.get(category_name, set()))
+    # keep in step with category_call_days.json (e.g. cafe moved to horeca 2 Dec)
+    _grp = {v: k for k, v in _CALL_DAYS_GROUP_TO_FOCUS.items()}.get(category_name)
+    if _grp:
+        kw_set |= _call_days_keys(_grp)
     key = category_key(lead)
     if key in kw_set:
         return True

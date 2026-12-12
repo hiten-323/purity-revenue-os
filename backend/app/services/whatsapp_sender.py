@@ -38,7 +38,7 @@ import httpx
 # and a constant here is what let a second transport appear.
 
 # Consent values we treat as a real opt-in.
-CONSENT_OK = {"EXPLICIT", "OPTED_IN"}
+CONSENT_OK = {"EXPLICIT", "OPTED_IN", "NO_OBJECTION"}  # 7 Dec 2026 (Hiten 2:35/2:43 PM IST): NO_OBJECTION = AI_CALL_NO_OBJECTION
 
 # Statuses reached after the lead replied to us on SOME channel. Read only by
 # in_service_window(). A reply is not WhatsApp consent -- see consent_check.
@@ -314,9 +314,45 @@ def _send_via_klaviyo(lead, db, approved_draft_id, timeout) -> WaResult:
                                         draft.get("params") or {}, timeout=timeout,
                                         consent=consent)
             if res.status in ("queued_to_klaviyo", "failed") and res.message_id:
+                # The active emit() path must have the same local send ledger as
+                # the single-recipient transport. Klaviyo events are timestamped
+                # before this response, so the reconciler allows a narrow -5m race.
+                from app.models.models import OutboundWhatsApp, WorkflowEvent
+                existing_row = db.query(OutboundWhatsApp).filter(
+                    OutboundWhatsApp.whatsapp_message_id == res.message_id
+                ).first()
+                if existing_row is None:
+                    now = datetime.utcnow()
+                    definitive_4xx = (
+                        res.status == "failed"
+                        and res.reason.startswith("HTTP 4")
+                        and not res.reason.startswith("HTTP 429")
+                    )
+                    ledger_status = "FAILED" if definitive_4xx else "QUEUED_TO_KLAVIYO"
+                    db.add(OutboundWhatsApp(
+                        lead_id=lead.id,
+                        recipient=whatsapp_klaviyo.e164_in(getattr(lead, "consent_phone", None) or getattr(lead, "whatsapp_number", None) or ""),
+                        message=draft.get("template_key") or "",
+                        whatsapp_message_id=res.message_id,
+                        status=ledger_status,
+                        whatsapp_response=__import__("json").dumps({
+                            "provider": "klaviyo",
+                            "send_ref": res.message_id,
+                            "lead_id": lead.id,
+                            "draft_id": approved_draft_id,
+                            "template_key": draft.get("template_key"),
+                            "provider_accepted": bool(res.provider_accepted),
+                            "delivery_confirmed": False,
+                            "send_state": res.status,
+                            "reason": (res.reason or "")[:200],
+                        }),
+                        created_at=now,
+                        queued_at=now,
+                        failed_at=now if definitive_4xx else None,
+                    ))
+                    db.flush()
                 # 'failed' may still have reached Klaviyo; recorded so the gap,
                 # the hourly cap and the 7-day rule count it. Never auto-retried.
-                from app.models.models import WorkflowEvent
                 db.add(WorkflowEvent(
                     lead_id=lead.id,
                     event_type=("WHATSAPP_QUEUED_TO_KLAVIYO" if res.status == "queued_to_klaviyo"

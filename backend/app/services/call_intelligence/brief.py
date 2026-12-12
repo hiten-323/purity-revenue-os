@@ -25,15 +25,16 @@ from app.services.call_intelligence.standing_rules import call_blocked
 from app.services.call_intelligence.taxonomy import STOP_OUTCOMES
 
 IST = timezone(timedelta(hours=5, minutes=30))
+PROMPT_BLOCK_AGENT_LIMIT = 1195   # ai-voice-agent profiles/purity-coffee-b2b/agent.js slices call_brief to 1200
 
 # Truthful, CALL_CONSTRAINTS-compatible handling notes. No prices, no promises.
 OBJECTION_PLAYBOOK = {
     # 16 Nov 2026 2:20 PM IST (Hiten): no carton / trial-order wording.
-    "PRICE": "They raised price before. Never quote a figure; explain we supply at direct factory rates (25% trade discount + 5% cash discount on retail jars and jar packs, no MOQ). Never state a carton size, jar count or minimum order.",
+    "PRICE": "They raised price before. Never quote a figure; explain we supply at direct factory rates (25% trade discount + 5% cash discount on retail jars and jar packs). Never state a carton size, jar count or minimum order.",
     "EXISTING_SUPPLIER": "They already have a supplier. Offer Purity Beans at direct factory rates as a backup brand. Never state a carton size, jar count or minimum order.",
     "NO_NEED": "They said they do not need it. Ask once whether staff or guests drink coffee; if not, close politely.",
     "TIMING": "They were busy last time. First ask if now is a good moment; offer a time of their choice.",
-    "NOT_DECISION_MAKER": "Last time you reached someone who does not decide. Early on, ask who handles coffee purchase and when to reach them.",
+    "NOT_DECISION_MAKER": "Last time you reached someone who does not decide. Early on, ask who handles coffee purchase, their direct or alternate/WhatsApp number, and when to reach them.",
     "TRUST_AI": "They questioned the AI call. Confirm you are an AI assistant for Purity Beans and offer a callback from the team.",
     "MOQ": "They asked about quantities. Never commit a quantity: never state a carton size, jar count or minimum order. Say we supply at direct factory rates and the founder confirms order size.",
 }
@@ -185,9 +186,43 @@ def build_call_brief(db, lead, *, now: datetime | None = None,
             top_obj = seg['top_objections'][0][0]
             if top_obj in OBJECTION_PLAYBOOK:
                 lines.append(f"Segment playbook: {OBJECTION_PLAYBOOK[top_obj]}")
+    # 4 Dec 2026 9 PM IST (Hiten 8:57 PM via Vrini): per-lead hint from today's warm-first list
+    # (config/warm_first_list.json), first in the facts so the 1200-char agent cut never drops it.
+    # Kill switch: AI_WARM_FIRST_LIST_ENABLED=0.
+    try:
+        from app.services.call_intelligence import warm_first_list as _wfl
+        _wfh = _wfl.call_brief_hint(lead, now)
+        if _wfh:
+            lines.insert(0, _wfh)
+    except Exception:  # noqa: BLE001 - the brief is unchanged when the list is unavailable
+        pass
     if pick["instruction"]:
         lines.append(pick["instruction"])
-    prompt_block = " ".join(lines)[:900]
+    # 2 Dec 2026 3:38 PM IST (Hiten t382u): yesterday's end-of-day call audit ->
+    # advisory coaching for COLD calls (no prior heard-and-engaged call with this
+    # lead). Hints are fixed, gate-checked templates (call_audit.py) re-checked on
+    # read; the section is advisory and sits under the agent's HARD RULES. It never
+    # touches the consent line, persona, voice, LANG_MIRROR or any dial gate.
+    # Kill switch AI_CALL_DAILY_AUDIT_ADAPT=0; missing / stale (>48h) file -> no-op.
+    coaching = ""
+    instr = pick["instruction"] or ""
+    facts = " ".join(lines[:-1] if (instr and lines and lines[-1] == instr) else lines)
+    if not any(heard_and_engaged(r) for r in prior):
+        try:
+            from app.services import learning_adaptation as _la
+            # agent.js keeps the first 1200 chars of call_brief. Budget: the opener
+            # instruction is never cut, at least 300 chars of lead facts stay, the
+            # coaching gets what is left (whole hints only, max 520 chars).
+            budget = min(_la.COACHING_MAX_CHARS,
+                         PROMPT_BLOCK_AGENT_LIMIT - len(instr) - 2 - min(len(facts), 300))
+            coaching = _la.daily_audit_coaching_block(max_chars=budget) if budget > 120 else ""
+        except Exception:  # noqa: BLE001 - brief is unchanged when the audit is unavailable
+            coaching = ""
+    if coaching:
+        cap = max(0, PROMPT_BLOCK_AGENT_LIMIT - len(instr) - len(coaching) - 2)
+        prompt_block = " ".join(x for x in (facts[:cap].rstrip(), instr, coaching) if x)
+    else:
+        prompt_block = " ".join(lines)[:900]
 
     return {
         "version": 1,
@@ -210,6 +245,7 @@ def build_call_brief(db, lead, *, now: datetime | None = None,
         "opener_instruction": pick["instruction"],
         "opener_opening": pick.get("opening"),
         "prompt_block": prompt_block,
+        "daily_audit_coaching": coaching or None,
         "advisory_only": True,
     }
 
@@ -222,7 +258,7 @@ def dispatch_fields(brief: dict[str, Any], call_ref: str) -> dict[str, Any]:
     """
     return {
         "call_ref": call_ref,
-        "opener_variant": brief.get("opener_variant") or "e4_micro",  # 4 Nov: pinned
+        "opener_variant": brief.get("opener_variant") or "e5_local",  # 4 Nov: pinned
         "script_variant": brief.get("script_variant") or V.SCRIPT_VARIANT,
         "call_brief": brief.get("prompt_block") or "",
         "call_brief_json": {
@@ -232,5 +268,6 @@ def dispatch_fields(brief: dict[str, Any], call_ref: str) -> dict[str, Any]:
             "objections": [h["objection"] for h in brief.get("handle_objections", [])],
             "callback": (brief.get("callback") or {}).get("requested"),
             "opener_instruction": brief.get("opener_instruction") or "",
+            "daily_audit_coaching": bool(brief.get("daily_audit_coaching")),
         },
     }

@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """4 Nov 2026 (Hiten "stop,fix all,resume"): hard 15/day email cap and copy rules."""
 import sqlite3
 from datetime import datetime, timedelta
@@ -60,8 +61,9 @@ def test_templates_have_no_gst_or_100pct():
     for div in ("distributor", "retail", "wholesale"):
         line = oe.margin_line(div)
         if line:
-            assert "30% margin (25% trade discount + 5% cash discount)" in line
+            assert "25% trade discount + 5% cash discount" in line and "30%" not in line
     for k, v in ot._SEGMENT_VALUEPROP.items():
         assert not re.search(r"\bGST\b|100\s*%", v), k
     src = (base / "services" / "email_sender.py").read_text()
-    assert "GST Compliant" not in src and "GST-compliant" not in src
+    # 27 Nov 2026 (Hiten: GST Compliant restored as plain fact)
+    assert "GST input tax credit" not in src and "GST-free" not in src

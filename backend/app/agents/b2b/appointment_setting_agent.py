@@ -117,8 +117,8 @@ Or pick a time that works for you: {self._build_calendar_link(req)}
 Regards,
 Hiten Jain
 Founder, Purity Beans | p3online.in
-WhatsApp: +91 90849 58495
-Business phone: +91 90849 58495
+Call +91 90849 58495
+WhatsApp +91 98555 93323
 📞 Reply to this email or WhatsApp us — we respond within 2 hours."""
 
     def _build_whatsapp(self, req: AppointmentRequest, pitch: str) -> str:

@@ -47,7 +47,7 @@ ALWAYS_HELD = {1245}          # do_not_call, blocked (Hiten)
 # 14 Nov 2026, 18:37 IST (Hiten): the auto-send window ends at 19:00 IST.
 # It had been tightened to 18:30 earlier that day (commit a079587); Hiten
 # confirmed 7 PM is the intended end. 09:30-19:00 IST Mon-Sat.
-START, END = dtime(9, 30), dtime(19, 0)
+START, END = dtime(9, 30), dtime(19, 30)  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
 
 
 def _on(name, default="0") -> bool:
@@ -56,6 +56,19 @@ def _on(name, default="0") -> bool:
 
 def enabled() -> bool:
     return _on("OUTREACH_AUTO_SEND", "0")
+
+
+def hiten_queue_on() -> bool:
+    """Hiten approve-first queue. Default OFF. Not stored in .env.
+    30 Nov 2026 staging: see hiten_approve_queue.py. Live deploy only after 19:00 IST.
+    """
+    try:
+        from app.services.hiten_approve_queue import enabled as _hq
+        return _hq()
+    except Exception:
+        # Module missing: honour the env/file only if explicitly on (fail closed
+        # at send time via send_time_check when the flag is 1).
+        return _on("SERVER_APPROVE_QUEUE", "0")
 
 
 def hold_ids() -> set:
@@ -70,6 +83,12 @@ def hold_ids() -> set:
 
 def in_window(now=None) -> bool:
     n = (now or datetime.now(IST)).astimezone(IST)
+    if n.weekday() == 6:
+        try:
+            from app.services.business_hours import sunday_followup_open
+            return sunday_followup_open(n)
+        except Exception:  # noqa: BLE001
+            return dtime(11, 0) <= n.time() < dtime(18, 0)
     return n.weekday() <= 5 and START <= n.time() < END
 
 
@@ -273,14 +292,69 @@ def evaluate_email(db, dry_run: bool = True, now=None, limit: int | None = None)
         is_warm = (getattr(d, "follow_up_type", "") in ("warm_reply", "warm_followup")
                    or (getattr(lead, "status", "") or "").upper() in ("REPLIED", "WARM", "HOT"))
         now_ist = (now or datetime.now(IST)).astimezone(IST)
+        if now_ist.weekday() == 6 and not is_warm:
+            rep["blocked_lead"].append((d.id, "Sunday is follow-up only - no new/cold emails"))
+            continue
         if is_horeca and not is_warm and now_ist.weekday() != 2:
             rep["blocked_lead"].append((d.id, "HoReCa automatic emails go out only on Wednesday"))
             continue
+        # 2 Dec 2026 (Hiten t372u, funnel fix 3): cold automatic emails follow the
+        # SAME category day as calling (config/category_call_days.json via
+        # cold_retry_policy.category_call_day); ordering above is already
+        # ring > category-day > new/small. Leads whose category has no day stay
+        # eligible (ordered last) - only a known OTHER day defers a draft, and
+        # bean/espresso-only specialty cafes are held. Warm replies are exempt.
+        # Kill switch: AUTO_SEND_CATEGORY_DAY_GATE=0.
+        if not is_warm and _on("AUTO_SEND_CATEGORY_DAY_GATE", "1"):
+            try:
+                from app.services import cold_retry_policy as _crp
+                if _crp.is_bean_only_cafe(lead):
+                    rep["blocked_lead"].append((d.id, "bean/espresso-only specialty cafe - not an instant-coffee fit"))
+                    continue
+                # B2BLead.segment defaults to "corporate"; a lead with no
+                # searched_category/division and only that default has no
+                # real category, so it is not deferred (stays eligible, last).
+                _explicit = any((str(getattr(lead, _a, "") or "").strip().lower() not in ("", "unknown"))
+                                for _a in ("searched_category", "division"))
+                _seg = str(getattr(lead, "segment", "") or "").strip().lower()
+                if not _explicit and _seg in ("", "unknown", "corporate"):
+                    _day, _grp = None, "default segment only"
+                else:
+                    _day, _grp = _crp.category_call_day(lead)
+            except Exception:  # noqa: BLE001 - fail closed for this draft only
+                rep["blocked_lead"].append((d.id, "category day unavailable - deferred"))
+                continue
+            _days = getattr(_crp, "category_call_days", None)
+            if callable(_days):
+                _ds, _grp2 = _days(lead)
+                _grp = _grp2 or _grp
+                if _ds and now_ist.weekday() not in _ds:
+                    names = "/".join(_crp.DAY_NAMES[i] for i in _ds)
+                    rep.setdefault("deferred_category_day", []).append((d.id, "%s day is %s" % (_grp, names)))
+                    continue
+            elif _day is not None and _day != now_ist.weekday():
+                rep.setdefault("deferred_category_day", []).append((d.id, "%s day is %s" % (_grp, _crp.DAY_NAMES[_day])))
+                continue
         seen.add(d.lead_id)
         if addr:
             seen_addr.add(addr)
         rep["would_approve"].append(d.id)
         if dry_run or not enabled() or not rep["window_open"] or len(rep["approved"]) >= budget:
+            continue
+        if hiten_queue_on():
+            # Do not AUTO_APPROVE. Queue the exact draft for Hiten. Not a send.
+            try:
+                from app.services.hiten_approve_queue import submit_email_draft
+                addr = addr or ((d.recipient or getattr(lead, "email", "") or "") or "").strip().lower()
+                from app.services.hiten_approve_queue import lead_source_url
+                ev = submit_email_draft(addr, d.subject, d.body, bot="SERVER_AUTO_SEND",
+                                        lead_id=getattr(lead, "id", None),
+                                        draft_id=getattr(d, "id", None),
+                                        source_url=lead_source_url(lead, d))
+                rep.setdefault("queued_for_hiten", []).append({"draft_id": d.id, "queue_id": ev.get("id")})
+            except Exception as e:
+                # Fail closed: leave the draft as a candidate, do not AUTO_APPROVE.
+                rep.setdefault("queue_submit_failed", []).append((d.id, e.__class__.__name__))
             continue
         approve_email(db, lead, d)
         rep["approved"].append(d.id)
@@ -310,6 +384,15 @@ def send_time_check(db, lead, draft) -> tuple[bool, str]:
     verdict, why = content_check(draft.subject, draft.body)
     if verdict != "OK":
         return False, f"content {verdict}: {why}"
+    if hiten_queue_on():
+        try:
+            from app.services.hiten_approve_queue import send_time_block
+            blocked = send_time_block(lead, draft)
+        except Exception as e:
+            blocked = (f"BLOCK approval queue unreadable ({e.__class__.__name__}) "
+                       f"- not sending while SERVER_APPROVE_QUEUE=1")
+        if blocked:
+            return False, blocked
     return lead_check(db, lead, draft.recipient or "", decision=False)
 
 
@@ -322,7 +405,7 @@ def wa_templates() -> set:
     return with_office(base)
 
 
-def evaluate_whatsapp(db, dry_run: bool = True, only_source: str | None = None) -> dict:
+def evaluate_whatsapp(db, dry_run: bool = True, only_source: str | None = None, only_ids=None) -> dict:
     """Auto-approve PENDING WhatsApp drafts that are the FIRST message to a
     call-consented lead and use a Meta-approved template. Nudges stay with Hiten.
     The pacer tick (cron) still sends at most one per tick with 3-12 min gaps."""
@@ -335,8 +418,10 @@ def evaluate_whatsapp(db, dry_run: bool = True, only_source: str | None = None) 
             continue
         if only_source and (v.get("params") or {}).get("source") != only_source:
             continue
+        if only_ids is not None and did not in only_ids:
+            continue
         if not dry_run and not in_window():
-            rep["blocked"].append((did, "outside 09:30-19:00 IST Mon-Sat")); continue
+            rep["blocked"].append((did, "outside 09:30-19:30 IST Mon-Sat")); continue
         lead = db.query(B2BLead).filter(B2BLead.id == v.get("lead_id")).first()
         params = v.get("params") or {}
         ftype = params.get("followup_type") or "first"

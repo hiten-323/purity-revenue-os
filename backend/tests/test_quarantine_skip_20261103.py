@@ -73,12 +73,14 @@ def test_quarantined_cold_retry_and_callback_leads_are_never_candidates(db, regi
     # from the separate phone-verification and call-authorization gates.
     admit(monkeypatch, db, [cold, retry, callback, clean], calls=False)
     monkeypatch.setattr(outbound_cohort, 'call_refusal', lambda *a, **k: None)
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker rule from the warm-only filter (own tests)
     names = [c.company for c in ai_call_cycle.select_call_candidates(db, limit=50)]
     assert "Clean Cold" in names
     assert not any(n.startswith("Quarantined") for n in names), names
 
 
 def test_other_trust_values_still_dialable(db, registry, monkeypatch):
+    monkeypatch.setenv("AI_CALL_WARM_ONLY", "0")  # TA-12 18 Nov: isolate this picker/dispatch rule from the warm-only filter (own tests)
     from tests.cohort_fixture import admit
     from app.services import ai_call_cycle
     lead = _lead(db, "Discovered Cold", "DISCOVERED", "9814012305")

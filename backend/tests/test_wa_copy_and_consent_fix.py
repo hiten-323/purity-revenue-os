@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """29 Oct 2026 (lead 1043): segment from the typed division, not the 'corporate'
 default; only name/company travel to Klaviyo; the Klaviyo profile is subscribed
 from the AI-call consent (time + call id) and the event waits until Klaviyo
@@ -40,7 +41,7 @@ def test_segment_uses_division_not_default(kw, expected):
 
 def test_1043_margin_line_is_retail():
     lead = L(division="modern_trade", industry="Modern Trade", company="Frontier Stores")
-    assert wf.margin_line(lead) == "For retail the margin is 30% (25% trade discount + 5% cash discount)."
+    assert wf.margin_line(lead) == "For retail: 25% trade + 5% cash discount on Purity Beans jars and jar packs."
     assert "Corporate" not in wf.margin_line(lead)
     assert "below retail" not in wf.margin_line(L())
 

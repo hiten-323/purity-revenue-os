@@ -236,6 +236,11 @@ def prepare_due_drafts(db, cap: int = DAILY_COLD_CAP, auto_approve: bool = False
             skipped.append({**item, "why": f"open draft #{existing.id} ({existing.status})"})
             continue
 
+        from app.services.email_greeting import has_usable_business_name
+        if not has_usable_business_name(getattr(l, "company", "") or ""):
+            skipped.append({**item, "why": "no usable company name — will not draft until a real name is on file"})
+            continue
+
         try:
             d = build_draft(
                 l, None, item["touch_number"] - 1, False,

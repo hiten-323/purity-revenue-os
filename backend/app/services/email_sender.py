@@ -128,6 +128,9 @@ class OutreachEmail:
     # but was used only for the tracking pixel and never stored here, so any
     # guard reading email.lead_id silently saw None and never fired.
     lead_id: int | None = None
+    # 28 Nov 2026 re-audit: utm_content for p3online.in links (category/template);
+    # filled from the lead's segment/division at send time when left blank.
+    utm_content: str = ""
 
 
 _DOMAIN_CHECK_STATE = {"unavailable": False}
@@ -281,6 +284,50 @@ def domain_is_deliverable(email_addr: str, timeout: float = 5.0) -> bool:
         return False
 
 
+def _sender_hard_guard() -> tuple[bool, str]:
+    """28 Nov 2026 (Hiten "pause, fix, resume"): last check before SMTP, independent of every earlier gate.
+    1. a LIVE slot reservation (human_pace.reserve_server_slot, the server's side of the shared send gate) must exist for this send;
+       a caller that reached SMTP without reserving is refused. (Tests without a box ledger have no reservation system and skip this.)
+    2. hard pace whoever calls: >= 180 s since the previous claimed send and <= 6 in any rolling hour (file under flock;
+       SENDER_GUARD_FILE overrides the path for tests). Claimed at attempt time.
+    """
+    import json as _j, fcntl as _f, time as _t
+    from app.services import human_pace as _hp
+    try:
+        _has_box = bool(_hp._box_ledger())
+    except Exception:
+        _has_box = True
+    if _has_box and not getattr(_hp._slot, "rid", None):
+        return False, "HELD: no live send-gate reservation for this send (reserve_server_slot not held); refusing SMTP"
+    _live_guard = "/opt/purity-revenue-os/data/.sender_guard.json"
+    _path = os.getenv("SENDER_GUARD_FILE") or _live_guard
+    # 30 Nov 2026: tests / verification scripts never touch the live guard file.
+    try:
+        _tm = _hp._test_mode()
+    except Exception:
+        _tm = False
+    if _tm and os.path.realpath(_path) == os.path.realpath(_live_guard):
+        import tempfile as _tf
+        _path = os.path.join(_tf.gettempdir(), f"test_sender_guard_{os.getpid()}.json")
+    with open(_path + ".lock", "a") as _lk:
+        _f.flock(_lk, _f.LOCK_EX)
+        try:
+            _s = [float(x) for x in _j.load(open(_path)).get("sends", [])]
+        except Exception:
+            _s = []
+        _n = _t.time()
+        _s = [x for x in _s if _n - 3600 < x <= _n + 5]
+        if _s and _n - max(_s) < 180:
+            return False, f"HELD: sender guard {int(_n - max(_s))}s since the last send (hard minimum 180s)"
+        if len(_s) >= 6:
+            return False, "HELD: sender guard 6 sends already in the last hour (hard maximum 6/h)"
+        _s.append(_n)
+        _tmp = _path + ".tmp"
+        _j.dump({"sends": _s}, open(_tmp, "w"))
+        os.replace(_tmp, _path)
+    return True, "ok"
+
+
 def send_email(email: OutreachEmail) -> OutreachEmail:
     """16 Nov 2026 (Hiten: total 30, domestic 20 / export 10, atomic check+log): the daily-cap
     check inside _send_email_impl RESERVES a domestic slot in the shared ledger; it is released
@@ -354,28 +401,45 @@ def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
     # previews/verification mail to the sender's own inbox are exempt.
     if not _is_self:
         try:
-            from app.services.business_hours import is_open
-            if not is_open():
-                return _gate_failure(email, "outside outreach business hours (Asia/Kolkata 09:30-19:30 Mon-Sat)")
-            # Email-only Sunday block (Hiten 26 Oct): calls/WhatsApp keep OUTREACH_ALLOW_SUNDAY.
             from datetime import datetime as _dt
-            from app.services.business_hours import IST as _IST
-            if _dt.now(_IST).weekday() == 6 and os.getenv("EMAIL_ALLOW_SUNDAY", "0").strip().lower() not in {"1", "true", "yes", "on"}:
-                return _gate_failure(email, "Sunday: email sends are off (EMAIL_ALLOW_SUNDAY=0)")
-            # 14 Nov 2026 (Vrini gaps): prospect EMAIL stops at 19:00 IST (Hiten 26 Oct: 09:30-19:00
-            # Mon-Sat). business_hours.is_open() above closes at 19:30 (shared window), and the
-            # AUTO_APPROVED send-time re-check never looked at the clock, so 19:00-19:30 was open.
+            from app.services import business_hours as _bh
+            from app.services.business_hours import IST as _IST, is_open
             _n = _dt.now(_IST)
-            if not ((_n.hour, _n.minute) >= (9, 30) and (_n.hour, _n.minute) < (19, 0)):
-                return _gate_failure(email, "outside email hours (09:30-19:00 IST Mon-Sat)")
+            _fu = False
+            try:
+                from app.services.human_pace import is_server_followup_email
+                _fu = is_server_followup_email(email)
+            except Exception:  # noqa: BLE001
+                import re as _re_fu
+                _fu = bool(_re_fu.match(r"(?i)(?:re|fw|fwd)\s*:", (email.subject or "").strip()))
+            if _n.weekday() == 6 and os.getenv("EMAIL_ALLOW_SUNDAY", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+                # 7 Dec 2026 (Hiten 16:41 IST): Sunday follow-up emails 11:00-18:00; new/cold blocked.
+                if not _fu:
+                    return _gate_failure(email, "Sunday is follow-up only - no new/cold emails")
+                if not _bh.sunday_followup_open(_n):
+                    return _gate_failure(email, "outside Sunday follow-up hours (11:00-18:00 IST)")
+            elif not is_open():
+                return _gate_failure(email, "outside outreach business hours (Asia/Kolkata 09:30-19:30 Mon-Sat)")
+            elif not ((_n.hour, _n.minute) >= (9, 30) and (_n.hour, _n.minute) < (19, 30)):  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
+                return _gate_failure(email, "outside email hours (09:30-19:30 IST Mon-Sat)")
             from app.services import human_pace as _hpd
             # 16 Nov 2026: reserve (atomic check) instead of a bare check, so a box
             # sender cannot take the same last slot between this check and the send.
-            _cap_ok, _cap_why = _hpd.reserve_server_slot()
+            _cap_ok, _cap_why = _hpd.reserve_server_slot(kind=("followup" if _fu else ""))
             if not _cap_ok:
                 return _gate_failure(email, _cap_why)
         except Exception as _exc:
             return _gate_failure(email, "business-hours gate unavailable; email not sent", _exc)
+    else:
+        # Founder previews / verification messages still consume Zoho's
+        # mailbox quota even though they bypass prospect hours and consent gates.
+        try:
+            from app.services import human_pace as _hpi
+            _cap_ok, _cap_why = _hpi.reserve_server_slot_any_lane()
+            if not _cap_ok:
+                return _gate_failure(email, _cap_why)
+        except Exception as _exc:
+            return _gate_failure(email, "shared Zoho quota gate unavailable; email not sent", _exc)
 
     if not sender_email or "@" not in sender_email:
         return _gate_failure(email, "invalid sender identity; email not sent")
@@ -419,6 +483,8 @@ def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
             try:
                 _lead = _db.query(B2BLead).filter(B2BLead.id == email.lead_id).first()
                 if _lead is not None:
+                    if not email.utm_content:   # 28 Nov 2026 re-audit: UTM content = lead category
+                        email.utm_content = getattr(_lead, "segment", None) or getattr(_lead, "division", None) or ""
                     # ONE authority on whether an address may be used. This
                     # block used to decide for itself and disagreed with the
                     # trust engine: the engine cleared 32 contacts and this
@@ -645,6 +711,16 @@ def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
         if email.body_html:
             email.body_html = scrub_old_number(email.body_html)
 
+    # 28 Nov 2026 re-audit (Sr. Domestic SM on Hiten's instruction): every
+    # p3online.in link carries utm_source/medium/campaign(=send month, IST)/content.
+    # One place, every send; founder self/preview sends are exempt like the scrub.
+    if not _is_self:
+        from app.services.utm import tag_links
+        _uc = email.utm_content or "outreach"
+        email.body_text = tag_links(email.body_text or "", "email", _uc)
+        if email.body_html:
+            email.body_html = tag_links(email.body_html, "email", _uc)
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = email.subject
     from_header = formataddr((sender_name, sender_email))
@@ -677,6 +753,14 @@ def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
         if _email_why:
             return _gate_failure(email, _email_why)
 
+    if not _is_self:
+        try:
+            _gok, _gwhy = _sender_hard_guard()
+        except Exception as _exc:
+            return _gate_failure(email, "sender guard unavailable; email not sent", _exc)
+        if not _gok:
+            return _gate_failure(email, _gwhy)
+
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
             smtp.ehlo()
@@ -685,12 +769,18 @@ def _send_email_impl(email: OutreachEmail) -> OutreachEmail:
             smtp.login(sender_email, SENDER_PASSWORD)
             smtp.sendmail(sender_email, email.to_email, msg.as_string())
         email.status = "sent"
-        if not _is_self:
-            try:
-                from app.services import human_pace as _hpd2
-                _hpd2.record_daily_sent()
-            except Exception:
-                pass
+        # Every SMTP-accepted message consumes Zoho account quota, including
+        # founder self-previews and verification messages.
+        try:
+            from app.services import human_pace as _hpd2
+            _hpd2.record_daily_sent()
+        except Exception:
+            _log.exception("could not persist Zoho daily send count after SMTP acceptance")
+        try:   # recipient-level log is mirrored into the shared box send ledger
+            from app.services import human_pace as _hpd3
+            _hpd3.log_server_send(email.to_email, email.subject, getattr(email, "lead_id", None), msg_id)
+        except Exception:
+            _log.exception("could not persist Zoho send ledger row after SMTP acceptance")
         email.sent_at = datetime.utcnow().isoformat()
         email.smtp_response = "250 OK - Accepted for delivery"
         print(f"SMTP sent successfully. MsgID: {msg_id}")
@@ -1121,7 +1211,7 @@ _FALLBACK_RANGE_LINES = (
     "\u2022 Bold (agglomerated): pure coffee, no chicory",
     "\u2022 Prima (agglomerated): pure coffee, no chicory",
     "\u2022 Gourmet Duo (Purista + Purica): pure coffee, no chicory",
-    "\u2022 Ultra Blend: 80% Arabica, 20% chicory",
+    "\u2022 Ultra Blend: 80% coffee, 20% chicory",
     "\u2022 Variety Box: an assortment from the range, it contains chicory",
 )
 
@@ -1796,6 +1886,16 @@ def reconcile_inbound_replies_via_imap(db) -> dict:
                 )
                 if consent_result.get("recorded"):
                     print(f"WhatsApp consent captured for {lead.company}: {consent_result.get('consent_phone')}")
+                    # 7 Dec 2026 (Hiten 2:43 PM IST): an email yes / WhatsApp number now reaches
+                    # Klaviyo the same way a call yes does (subscribe -> verified -> paced draft).
+                    try:
+                        db.flush()
+                        from app.services import klaviyo_sync as _ks
+                        _ks.schedule(lead, call_ref=(msg.get("Message-ID", "") or None),
+                                     consented_at=getattr(lead, "consent_timestamp", None),
+                                     consent_source="EMAIL_REPLY_WHATSAPP_REQUEST")
+                    except Exception as _kexc:
+                        _log.warning("Klaviyo sync after email consent failed: %s", _kexc)
             except Exception as _exc:
                 _log.warning("WhatsApp consent capture failed: %s", _exc)
             

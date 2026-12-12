@@ -40,3 +40,65 @@ def apply_utm_campaign_to_text(text: str, now_utc: datetime | None = None) -> st
     if not text or not utm_campaign_for(now_utc):
         return text
     return _URL_RX.sub(lambda m: add_utm_campaign(m.group(0), now_utc=now_utc), text)
+
+
+# ── 28 Nov 2026 re-audit (Tech & Automation): full UTM set on every p3online.in link ──
+# tag_links() adds utm_source=b2b, utm_medium=<email|linkedin|whatsapp>, utm_campaign=YYYYMM of the
+# SEND month in IST and utm_content=<category>. Used by email_sender at the send choke point; the
+# campaign-only helpers above stay for their existing callers (they leave an existing utm_campaign alone).
+from datetime import timezone as _tz
+from urllib.parse import urlencode as _urlencode
+IST = _tz(timedelta(hours=5, minutes=30))
+
+SOURCE = "b2b"
+MEDIA = ("email", "linkedin", "whatsapp")
+
+# host must be exactly p3online.in or www.p3online.in; not preceded by '@', '.', a
+# word char or '/' (so no emails, subdomains or other domains ending in it).
+_LINK = re.compile(
+    r"(?<![@\w./-])(?P<scheme>https?://)?(?P<host>(?:www\.)?p3online\.in)"
+    r"(?![\w.-]*\w)(?P<path>/[^\s?#\"'<>)\]]*)?(?:\?(?P<query>[^\s#\"'<>)\]]*))?",
+    re.I)
+
+
+def campaign(now: datetime | None = None) -> str:
+    """YYYYMM of the send month in IST. Naive datetimes are taken as UTC."""
+    now = now or datetime.now(_tz.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_tz.utc)
+    return now.astimezone(IST).strftime("%Y%m")
+
+
+def _slug(v: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (v or "").strip().lower()).strip("_") or "outreach"
+
+
+def tag_links(text: str, medium: str, content: str, now: datetime | None = None) -> str:
+    """Return text with every p3online.in link carrying the full UTM set."""
+    if not text or "p3online.in" not in text.lower():
+        return text
+    medium = medium if medium in MEDIA else "email"
+    utms = {"utm_source": SOURCE, "utm_medium": medium,
+            "utm_campaign": campaign(now), "utm_content": _slug(content)}
+    # Vrini 28 Nov: utm_campaign starts with the December sends (1 Dec 2026 IST); before that the
+    # link carries source/medium/content only.
+    _n = now or datetime.now(_tz.utc)
+    if (_n if _n.tzinfo else _n.replace(tzinfo=_tz.utc)).astimezone(IST).date() < UTM_CAMPAIGN_START_IST:
+        utms.pop("utm_campaign")
+
+    def sub(m):
+        trail = ""
+        path = m.group("path") or "/"
+        while path[-1:] in ".,;:" and len(path) > 1:     # sentence punctuation is not part of the URL
+            trail = path[-1] + trail
+            path = path[:-1]
+        q = m.group("query")
+        if q is not None:
+            while q[-1:] in ".,;:":
+                trail = q[-1] + trail
+                q = q[:-1]
+        params = [(k, v) for k, v in parse_qsl(q or "", keep_blank_values=True) if not k.lower().startswith("utm_")]
+        params += list(utms.items())
+        return "https://www.p3online.in" + path + "?" + _urlencode(params) + trail
+
+    return _LINK.sub(sub, text)

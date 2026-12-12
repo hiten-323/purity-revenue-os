@@ -137,6 +137,11 @@ class AICallOutcomeBody(BaseModel):
     handles_instant_coffee: str = ""
     decision_maker: str = ""
     objection: str = ""
+    # 3 Dec 2026 gatekeeper rule: a GM / owner / purchase-head contact number given by a
+    # receptionist or the lead. Stored by services.gatekeeper_altnum as a contact only;
+    # never WhatsApp consent, never a DNC/suppression bypass.
+    alt_contact_number: str = ""
+    alt_contact_name: str = ""
     # Call-level facts for the structured CallResult (call_intelligence).
     # All optional: an older agent that sends none of them still works.
     call_ref: str = ""
@@ -305,6 +310,12 @@ def _post_ai_call_outcome_impl(body: AICallOutcomeBody, db: Session):
                      "objection": body.objection},
             call_meta=meta,
         )
+        try:
+            from app.services import gatekeeper_altnum
+            gatekeeper_altnum.capture_from_outcome(db, lead, body)
+        except Exception as _ge:  # noqa: BLE001 - never lose the call outcome over a contact note
+            import logging as _lg
+            _lg.getLogger(__name__).warning('gatekeeper alt-contact capture failed lead=%s: %s', lead.id, _ge)
     except ValueError as e:
         db.rollback()
         if "unknown call outcome" in str(e).lower() or "unrecognised" in str(e).lower():
@@ -432,7 +443,16 @@ def _post_ai_call_timing_impl(body: AICallTimingBody, db: Session):
     end = _parse_dt(body.ended_at)
     if ans and not row.answered_at:
         row.answered_at = ans
-    if end and (row.ended_at is None or end > row.ended_at):
+    # 3 Dec 2026 (ended-at-fix, Hiten pt395u): a recording-path report (the 4s
+    # post-close timer and the job-shutdown hook) stamps ended_at = "now", ~22s after
+    # the real hangup, which inflated duration_seconds. Such a report may fill a
+    # missing ended_at but must never extend one already recorded at hangup/outcome.
+    # Real hangup reports (no recording_path) still extend it (fix4 mid-call outcome).
+    # Kill switch: AI_TIMING_FREEZE_ENDED_AT=0.
+    import os as _os
+    _path_report = bool((body.recording_path or "").strip())
+    _freeze = _os.getenv("AI_TIMING_FREEZE_ENDED_AT", "1").strip() != "0"
+    if end and (row.ended_at is None or (end > row.ended_at and not (_freeze and _path_report))):
         row.ended_at = end
     if row.answered_at and row.ended_at:
         row.duration_seconds = max(0.0, (row.ended_at - row.answered_at).total_seconds())

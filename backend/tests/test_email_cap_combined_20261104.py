@@ -1,4 +1,4 @@
-"""4 Nov 2026 follow-up 2: server + box share one 15/day email cap."""
+"""4 Nov 2026 follow-up 2: server + box share one daily email cap (15 -> 30 on 14 Nov, Hiten)."""
 import json
 from app.services import human_pace as hp
 
@@ -17,11 +17,11 @@ def _setup(tmp_path, monkeypatch, file_n=0, box=()):
 
 def test_box_sends_count_against_server_cap(tmp_path, monkeypatch):
     day = hp._today(NOW)
-    _setup(tmp_path, monkeypatch, file_n=10, box=[{"id": f"b{i}", "day": day} for i in range(5)])
-    assert hp.server_daily_count(NOW) == 10 and hp.box_sent_today(NOW) == 5
-    assert hp.daily_count(NOW) == 15
+    _setup(tmp_path, monkeypatch, file_n=20, box=[{"id": f"b{i}", "day": day} for i in range(10)])
+    assert hp.server_daily_count(NOW) == 20 and hp.box_sent_today(NOW) == 10
+    assert hp.daily_count(NOW) == 30
     ok, why = hp.daily_cap_ok(NOW)
-    assert not ok and "15" in why
+    assert not ok and "30" in why
 
 
 def test_under_combined_cap_ok(tmp_path, monkeypatch):

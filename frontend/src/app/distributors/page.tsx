@@ -230,7 +230,8 @@ export default function DistributorsPage() {
             `We are expanding our distribution network in ${lead.city || "your region"} and believe ` +
             `${lead.company} would be an excellent partner.\n\n` +
             `We offer:\n` +
-            `- Competitive margins (28%+2% cash discount on MRP)\n` +
+            `- Direct terms: 25% trade + 5% cash discount on MRP (up to 30%), factory rates, any quantity / no MOQ\n` +
+            `- Commission partners: 20% trade + 5% cash on MRP + 10% commission on invoice value, paid the first week of the next month\n` +
             `- Fast replenishment — same-day dispatch from our Abohar warehouse\n` +
             `- Full marketing support\n\n` +
             `Would you be open to a 10-minute call this week?\n\n` +

@@ -58,13 +58,13 @@ TEMPLATES: dict[str, dict] = {
     "retail": {
         "email_subject": "Stock Purity Beans Coffee — Retailer Partnership",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — 22-28% margin, shelf-ready.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — 25% trade discount + 5% cash discount, shelf-ready.\n\n"
             "Catalogue aur trade terms bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans coffee {city} mein stock karne ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": '"22-28% margin aur shelf-ready packaging — kya aap catalogue dekhna chahenge?"'},
+            {"label": "Hook",    "text": '"25% trade discount plus 5% cash discount aur shelf-ready packaging — kya aap catalogue dekhna chahenge?"'},
             {"label": "CTA",     "text": '"Kya is hafte catalogue share kar sakta hun?"'},
         ],
     },
@@ -78,21 +78,21 @@ TEMPLATES: dict[str, dict] = {
             {"label": "Opening",  "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans premium coffee supply ke baare mein call kar raha tha."'},
             {"label": "Qualify",  "text": '"Aap currently coffee kahan se lete hain aur monthly kitna use hota hai?"'},
-            {"label": "Value",    "text": '"Hum premium instant coffee wholesale price par dete hain — free tasting ke saath."'},
-            {"label": "CTA",      "text": '"Kya is hafte ek tasting session rakh sakte hain?"'},
+            {"label": "Value",    "text": '"Hum premium instant coffee direct factory rates par dete hain — 25% trade discount plus 5% cash discount."'},
+            {"label": "CTA",      "text": '"Kya is hafte catalogue WhatsApp par share kar doon?"'},
         ],
     },
     "corporate": {
         "email_subject": "Upgrade Your Office Coffee | Purity Beans Pantry Program",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — retail se 30-40% sasta, "
+            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — 25% trade discount + 5% cash discount, "
             f"{c or 'aapke office'} ke liye.\n\nPilot ke baare mein baat karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} Admin/Procurement team se hain?"'},
             {"label": "Pitch",   "text": '"Purity Beans — office coffee pantry program ke baare mein call kar raha tha."'},
             {"label": "Qualify", "text": '"Aapke office mein kitne employees hain aur coffee kahan se aati hai?"'},
-            {"label": "Value",   "text": '"Hum monthly subscription dete hain — retail se 30-40% sasta, auto-replenishment ke saath."'},
+            {"label": "Value",   "text": '"Hum monthly subscription dete hain — 25% trade discount plus 5% cash discount, auto-replenishment ke saath."'},
             {"label": "CTA",     "text": '"Kya ek small pilot start kar sakte hain?"'},
         ],
     },
@@ -131,7 +131,7 @@ TEMPLATES: dict[str, dict] = {
     "wholesale": {
         "email_subject": "Wholesale Coffee Supply — Purity Beans",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — bulk pack, 35-42% margin.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — bulk pack, 25% trade discount + 5% cash discount.\n\n"
             "Rate list bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
@@ -174,14 +174,14 @@ TEMPLATES: dict[str, dict] = {
     "hospitality_institutional": {
         "email_subject": "Premium Commercial Coffee Supply | Purity Beans HoReCa",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans pure coffee supply. Sirf ₹4.20 per cup serving cost aur 78% margin counter par.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans pure coffee supply — pure coffee starts at approx ₹3 a cup, direct factory rates par.\n\n"
             "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
             "Wholesale trade terms discuss karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",  "text": '"Namaste, kya meri baat {name} ji F&B Manager ya Purchase Head se ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
-            {"label": "Hook",     "text": '"Hamara 100g jar 50 cups banata hai — ₹4.20 cost per cup. Counter par ₹20-50 mein serve karke 78% gross margin milta hai."'},
+            {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
             {"label": "CTA",      "text": '"Kya aap Variety Box starter pack (Rs 877) se shuru karna chahenge?"'},
         ],
     },

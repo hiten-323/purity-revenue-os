@@ -104,6 +104,75 @@ def pending(db) -> list:
     return out
 
 
+
+def oldest_live_approval(db, leads) -> datetime | None:
+    """
+    When did the oldest approval that is STILL counted by pending() land?
+
+    17 Nov 2026 (Hiten 11:10 PM IST "Yes, fix both"): /health and status()
+    used the oldest OUTREACH_APPROVED event of ANY age or actor for a pending
+    lead. Lead 1751's live approval was from 14 Nov, but a 23 Oct AUTO_WORKER
+    approval (never counted, revoked 29 Oct) made the queue look 25 days
+    stuck. This mirrors pending(): counted actor, inside the TTL, and not yet
+    settled by a send or revocation.
+    """
+    from app.models.models import WorkflowEvent
+    ids = [l.id for l in (leads or [])]
+    if not ids:
+        return None
+    evs = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id.in_(ids),
+        WorkflowEvent.event_type.in_(
+            [APPROVAL_EVENT, CONSUMED_EVENT, "APPROVAL_REVOKED"])
+    ).order_by(WorkflowEvent.occurred_at.asc()).all()
+    by_lead: dict = {}
+    for e in evs:
+        by_lead.setdefault(e.lead_id, []).append(e)
+    cutoff = datetime.utcnow() - timedelta(days=APPROVAL_TTL_DAYS)
+    oldest = None
+    for rows in by_lead.values():
+        approvals = [e for e in rows if e.event_type == APPROVAL_EVENT
+                     and is_approval_actor(e.actor)
+                     and (e.occurred_at or datetime.min) >= cutoff]
+        if not approvals:
+            continue
+        settled = [e for e in rows
+                   if e.event_type in (CONSUMED_EVENT, "APPROVAL_REVOKED")
+                   and (e.occurred_at or datetime.min)
+                   >= (approvals[0].occurred_at or datetime.min)]
+        k = len(settled)
+        if k >= len(approvals):
+            continue
+        t = approvals[k].occurred_at
+        if t and (oldest is None or t < oldest):
+            oldest = t
+    return oldest
+
+
+def last_gate_hold(db, leads, since=None):
+    """
+    The newest drain attempt for a pending lead that a send gate HELD
+    (outside sending hours, daily/lane cap, pacing). Returns (when, reason)
+    or (None, ""). A fresh hold proves the drain is running and the gate is
+    deciding - that is waiting, not a stalled queue.
+    """
+    from app.models.models import WorkflowEvent
+    ids = [l.id for l in (leads or [])]
+    if not ids:
+        return None, ""
+    q = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id.in_(ids),
+        WorkflowEvent.event_type == "EMAIL_FAILED",
+        WorkflowEvent.actor == "QUEUE_DRAIN")
+    if since is not None:
+        q = q.filter(WorkflowEvent.occurred_at >= since)
+    for e in q.order_by(WorkflowEvent.occurred_at.desc()).limit(20).all():
+        p = e.payload if isinstance(e.payload, dict) else {}
+        err = str(p.get("smtp_error") or "")
+        if err.startswith("HELD:"):
+            return e.occurred_at, err[:160]
+    return None, ""
+
 # States a contact can enter that make an existing approval meaningless. An
 # approval is consent to send to a CONTACT, not a licence that survives that
 # contact changing underneath it.
@@ -163,6 +232,38 @@ def invalidate_stale(db) -> dict:
     return {"revoked": len(revoked), "detail": revoked}
 
 
+def _email_window_hold_reason(now=None) -> str:
+    """Return a retry-later reason before the queue touches a lead."""
+    import os
+    from app.services.business_hours import IST
+    now = now or datetime.now(IST)
+    allow_all_sunday = os.getenv("EMAIL_ALLOW_SUNDAY", "0").strip().lower() in {"1", "true", "yes", "on"}
+    if now.weekday() == 6 and not allow_all_sunday:
+        try:
+            from app.services.business_hours import sunday_followup_open, sunday_fu_enabled
+            if sunday_fu_enabled() and sunday_followup_open(now):
+                return ""
+            if sunday_fu_enabled() and (now.hour, now.minute) < (11, 0):
+                return "HELD: Sunday follow-up hours start at 11:00 Asia/Kolkata"
+            return "HELD: Sunday is follow-up only 11:00-18:00 Asia/Kolkata (no new/cold emails)"
+        except Exception:  # noqa: BLE001
+            if (11, 0) <= (now.hour, now.minute) < (18, 0):
+                return ""
+            return "HELD: Sunday is follow-up only 11:00-18:00 Asia/Kolkata"
+    if not ((now.hour, now.minute) >= (9, 30) and (now.hour, now.minute) < (19, 30)):  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
+        return "HELD: outside email hours (09:30-19:30 Asia/Kolkata Mon-Sat)"
+    return ""
+
+
+def _send_result_bucket(error: str) -> str:
+    text = str(error or "").strip().upper()
+    if text.startswith("HELD:"):
+        return "held"
+    if text.startswith("BLOCKED:"):
+        return "blocked"
+    return "failed"
+
+
 def drain(db, max_per_run: int = 12, pace_seconds: int = 46) -> dict:
     """
     Send what is approved AND allowed, right now. Called on the worker's
@@ -180,6 +281,14 @@ def drain(db, max_per_run: int = 12, pace_seconds: int = 46) -> dict:
     SIG = "Hiten Jain\nPurity Beans / Pure Pantry Provisions\nIndia\nWebsite: https://p3online.in"
     report = {"approved_waiting": 0, "sent": 0, "held": 0, "blocked": 0,
               "failed": 0, "detail": []}
+
+    # Do not poll the same queued email every ten minutes while the sending
+    # window is closed. Keep it queued for the next valid window.
+    _window_hold = _email_window_hold_reason()
+    if _window_hold:
+        report["held"] = 1
+        report["detail"].append({"company": "-", "result": "held", "why": _window_hold})
+        return report
 
     # Revoke approvals whose contact stopped being sendable BEFORE counting
     # the queue, so a backlog of impossible sends never masquerades as normal
@@ -235,6 +344,8 @@ def drain(db, max_per_run: int = 12, pace_seconds: int = 46) -> dict:
         )
         if approved_d is not None and approved_d.status == "AUTO_APPROVED":
             # 29 Oct: an automatic approval re-runs every auto_send gate now.
+            # 30 Nov 2026: when SERVER_APPROVE_QUEUE=1, send_time_check also
+            # requires a live Hiten approval of the exact draft.
             from app.services import auto_send as _as
             _a_ok, _a_why = _as.send_time_check(db, l, approved_d)
             if not _a_ok:
@@ -266,6 +377,18 @@ def drain(db, max_per_run: int = 12, pace_seconds: int = 46) -> dict:
             report["detail"].append({"company": l.company, "result": "blocked",
                                      "why": f"wording gate: {_w_why}",
                                      "draft_id": approved_d.id})
+            continue
+        # 14 Nov 2026 (Hiten "Restore the 4 Nov caterer pitch"): a caterer intro must be the
+        # approved caterer pitch, never the generic intro.
+        from app.services.caterer_guard import check_caterer_draft as _cat_check
+        _prior = db.query(WorkflowEvent).filter(WorkflowEvent.lead_id == l.id,
+                                                WorkflowEvent.event_type == "EMAIL_SENT").count()
+        _c_ok, _c_why = _cat_check(l, approved_d, _prior)
+        if not _c_ok:
+            db.commit()
+            report["blocked"] += 1
+            report["detail"].append({"company": l.company, "result": "blocked",
+                                     "why": _c_why, "draft_id": approved_d.id})
             continue
         if approved_d and approved_d.body and approved_d.subject:
             subject_to_send = approved_d.subject
@@ -330,20 +453,29 @@ def drain(db, max_per_run: int = 12, pace_seconds: int = 46) -> dict:
             if not _hp.enabled():
                 time.sleep(pace_seconds)
         else:
-            held = "HELD:" in (r.error or "")
-            report["held" if held else "failed"] += 1
-            db.add(WorkflowEvent(
-                lead_id=l.id, event_type="EMAIL_FAILED", actor="QUEUE_DRAIN",
-                channel="email",
-                payload={"to": l.email, "smtp_error": (r.error or "")[:300]},
-                occurred_at=datetime.utcnow()))
-            db.commit()
+            bucket = _send_result_bucket(r.error or "")
+            report[bucket] += 1
+            if bucket == "failed":
+                # EMAIL_FAILED is reserved for actual transport/provider failures.
+                db.add(WorkflowEvent(
+                    lead_id=l.id, event_type="EMAIL_FAILED", actor="QUEUE_DRAIN",
+                    channel="email",
+                    payload={"to": l.email, "smtp_error": (r.error or "")[:300]},
+                    occurred_at=datetime.utcnow()))
+                db.commit()
+            elif bucket == "blocked":
+                db.add(WorkflowEvent(
+                    lead_id=l.id, event_type="EMAIL_BLOCKED", actor="QUEUE_DRAIN",
+                    channel="email",
+                    payload={"gate_reason": (r.error or "")[:300]},
+                    occurred_at=datetime.utcnow()))
+                db.commit()
             report["detail"].append({"company": l.company,
-                                     "result": "held" if held else "failed",
+                                     "result": bucket,
                                      "why": (r.error or "")[:120]})
-            if held:
-                # The window is shut for everyone; stop rather than log 20
-                # identical refusals and pollute the failure rate.
+            if bucket in ("held", "blocked"):
+                # A held window is global; a blocked gate is not a transport
+                # failure. Keep the approval queued and stop this drain pass.
                 break
     return report
 
@@ -353,13 +485,9 @@ def status(db) -> dict:
     from app.models.models import WorkflowEvent
     from app.services.timeutil import ist_str
     todo = pending(db)
-    oldest = None
-    if todo:
-        ev = db.query(WorkflowEvent).filter(
-            WorkflowEvent.lead_id.in_([l.id for l in todo]),
-            WorkflowEvent.event_type == APPROVAL_EVENT
-        ).order_by(WorkflowEvent.occurred_at.asc()).first()
-        oldest = ev.occurred_at if ev else None
+    # 17 Nov 2026: age of the oldest approval pending() still counts, not
+    # the oldest approval ever written for these leads.
+    oldest = oldest_live_approval(db, todo) if todo else None
     return {"approved_waiting": len(todo),
             "oldest_approval": ist_str(oldest) if oldest else None,
             "waiting_hours": round((datetime.utcnow() - oldest).total_seconds() / 3600, 1)

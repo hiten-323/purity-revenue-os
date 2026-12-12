@@ -77,12 +77,19 @@ def check_voice_eligibility(lead, db=None, now: datetime | None = None) -> Tuple
 
     # 2. Operating hours check (TRAI: 09:30 - 19:00 IST Mon-Sat)
     now_ist = (now or datetime.now(IST)).astimezone(IST)
-    if now_ist.weekday() == 6:  # Sunday
-        return False, "calling closed on Sunday"
-    cur_time = now_ist.time()
     from datetime import time
-    if not (time(9, 30) <= cur_time <= time(19, 0)):
-        return False, "outside permitted calling window 09:30-19:00 IST"
+    if now_ist.weekday() == 6:  # Sunday follow-up/retry window 11:00-18:00 IST (7 Dec 2026)
+        try:
+            from app.services.business_hours import sunday_followup_open
+            if not sunday_followup_open(now_ist):
+                return False, "outside Sunday follow-up calling window 11:00-18:00 IST"
+        except Exception:  # noqa: BLE001
+            if not (time(11, 0) <= now_ist.time() < time(18, 0)):
+                return False, "outside Sunday follow-up calling window 11:00-18:00 IST"
+    else:
+        cur_time = now_ist.time()
+        if not (time(9, 30) <= cur_time <= time(19, 30)):  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
+            return False, "outside permitted calling window 09:30-19:30 IST"
 
     # 3. Rolling per-lead call limit. A lifetime counter must never
     # permanently abandon a lead that has no definite disposition.
@@ -91,7 +98,14 @@ def check_voice_eligibility(lead, db=None, now: datetime | None = None) -> Tuple
         recent_ai_attempt_count,
     )
     recent_attempts, latest_attempt = recent_ai_attempt_count(lead, db=db)
-    if recent_attempts >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
+    # 2 Dec 2026 (Hiten t378u): strictly-unanswered leads under the time-of-day
+    # retry rotation are capped by cold_retry_policy instead (6 / number).
+    try:
+        from app.services import cold_retry_policy as _crp_tod
+        _tod = _crp_tod.tod_governs(lead, db)
+    except Exception:  # noqa: BLE001
+        _tod = False
+    if recent_attempts >= MAX_AI_CALL_ATTEMPTS_PER_LEAD and not _tod:
         return False, (
             f"rolling retry cooling: {recent_attempts} AI calls in "
             f"{AI_CALL_ATTEMPT_WINDOW_DAYS} days; latest={latest_attempt}"

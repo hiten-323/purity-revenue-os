@@ -1,8 +1,8 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, JSON, ForeignKey, Boolean, Text
+from sqlalchemy import Column, Integer, String, Float, DateTime, JSON, ForeignKey, Boolean, Text, CheckConstraint, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy import event
 from app.database.database import Base
-from datetime import datetime
+from datetime import datetime, timezone
 
 class User(Base):
     __tablename__ = "users"
@@ -1133,15 +1133,22 @@ BLOCKED_NO_EMAIL       = "BLOCKED_NO_EMAIL"
 BLOCKED_LOW_TRUST      = "BLOCKED_LOW_TRUST"
 BLOCKED_LOW_CONFIDENCE = "BLOCKED_LOW_CONFIDENCE"
 BLOCKED_SUPPRESSED     = "BLOCKED_SUPPRESSED"
+BLOCKED_NOT_SENDABLE   = "BLOCKED_NOT_SENDABLE"
 DRAFT_BLOCKED_STATES   = (BLOCKED_NO_EMAIL, BLOCKED_LOW_TRUST,
-                          BLOCKED_LOW_CONFIDENCE, BLOCKED_SUPPRESSED)
+                          BLOCKED_LOW_CONFIDENCE, BLOCKED_SUPPRESSED,
+                          BLOCKED_NOT_SENDABLE)
 
 
 def _classify_draft_admission(lead) -> tuple[str | None, str]:
     """(blocked_status, why). None means the draft is genuinely actionable."""
     from app.services.trust_promoter import may_send, normalise
+    from app.services.email_greeting import has_usable_business_name
     ok, why = may_send(lead)
     if ok:
+        if not has_usable_business_name(getattr(lead, "company", "") or ""):
+            return BLOCKED_NOT_SENDABLE, (
+                "no usable company name — will not draft until a real name is on file"
+            )
         return None, "sendable"
     t = normalise(getattr(lead, "email_trust", None))
     if not (getattr(lead, "email", "") or "").strip():
@@ -1328,3 +1335,76 @@ def _whatsapp_must_be_reachable(target, value, oldvalue, initiator):
 # The listener is idempotent and shared by API, worker and standalone scripts.
 from app.services import phone_intake as _phone_intake
 _phone_intake.register(B2BLead)
+
+# 28 Nov 2026: counters default to 0 at construction, not only at flush. A new B2BLead that is scored/compared before db.flush()
+# otherwise carries None and crashes `email_opens > 0` (create_or_update_lead, 6 PM lead hunt). Covers every constructor site.
+@event.listens_for(B2BLead, "init")
+def _b2blead_counter_defaults(target, args, kwargs):
+    for _f, _v in (("email_opens", 0), ("email_clicks", 0), ("email_sequence_stage", 0), ("call_attempts", 0)):
+        if kwargs.get(_f) is None and hasattr(B2BLead, _f):
+            kwargs[_f] = _v
+
+class BuyerOpportunity(Base):
+    """Isolated domestic buyer/distributor discovery staging table.
+
+    These records are research opportunities only. They are deliberately not
+    B2BLead rows and cannot enter any outreach queue without a separate review
+    and approval workflow.
+    """
+    __tablename__ = "buyer_opportunities"
+    __table_args__ = (
+        CheckConstraint("country_code = 'IN'", name="ck_buyer_opportunity_india_only"),
+        CheckConstraint("is_end_user IN (0,1)", name="ck_buyer_opportunity_end_user"),
+        CheckConstraint("buying_signal_strength BETWEEN 0 AND 100", name="ck_buyer_opportunity_signal_score"),
+        CheckConstraint("intent_score BETWEEN 0 AND 100", name="ck_buyer_opportunity_intent_score"),
+        CheckConstraint("opening_stage IN ('ANNOUNCED','OPENING_SOON','NEWLY_OPENED','OPERATING','UNKNOWN')", name="ck_buyer_opportunity_opening_stage"),
+        CheckConstraint("buying_signal_type IN ('RFQ','SUPPLIER_SEARCH','SAMPLE_REQUEST','PROCUREMENT','BULK_REQUIREMENT','OPENING_SIGNAL','MENU_COFFEE','CATEGORY_ONLY','OTHER')", name="ck_buyer_opportunity_signal_type"),
+        CheckConstraint("intent_tier IN ('A_HIGH','B_EMERGING','C_RESEARCH','REJECTED')", name="ck_buyer_opportunity_intent_tier"),
+        CheckConstraint("product_fit IN ('PURICA','PURISTA','BOLD','PRIMA','ULTRA_BLEND','MULTIPLE','UNKNOWN')", name="ck_buyer_opportunity_product_fit"),
+        CheckConstraint("identity_status IN ('UNVERIFIED','COMPANY_CONFIRMED','CONTACT_VERIFIED')", name="ck_buyer_opportunity_identity_status"),
+        CheckConstraint("contact_verification_status IN ('NOT_CHECKED','PUBLIC_BUSINESS_SOURCE','VERIFIED','INVALID')", name="ck_buyer_opportunity_contact_status"),
+        CheckConstraint("review_status IN ('NEW','NEEDS_REVIEW','VERIFIED','DISQUALIFIED','HANDED_TO_OPS')", name="ck_buyer_opportunity_review_status"),
+        CheckConstraint("outreach_status IN ('HOLD','NOT_APPROVED','APPROVED_BY_SEPARATE_PROCESS')", name="ck_buyer_opportunity_outreach_status"),
+        Index("idx_buyer_opportunities_tier", "intent_tier", "review_status", "intent_score"),
+        Index("idx_buyer_opportunities_location", "state", "city"),
+        Index("idx_buyer_opportunities_company", "company_normalized"),
+        Index("idx_buyer_opportunities_published", "evidence_published_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_name = Column(String, nullable=False)
+    company_normalized = Column(String, nullable=False)
+    business_type = Column(String)
+    city = Column(String)
+    state = Column(String)
+    country_code = Column(String, nullable=False, default="IN", server_default=text("'IN'"))
+    website = Column(String)
+    is_end_user = Column(Integer, nullable=False, default=1, server_default=text("1"))
+    opening_stage = Column(String, nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'"))
+    buying_signal_type = Column(String, nullable=False, default="OTHER", server_default=text("'OTHER'"))
+    buying_signal_strength = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    intent_score = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    intent_tier = Column(String, nullable=False, default="C_RESEARCH", server_default=text("'C_RESEARCH'"))
+    product_fit = Column(String, nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'"))
+    evidence_url = Column(Text, nullable=False)
+    evidence_title = Column(Text)
+    evidence_snippet = Column(Text)
+    evidence_published_at = Column(String)
+    evidence_collected_at = Column(String, nullable=False)
+    source_provider = Column(String, nullable=False, default="SERPER", server_default=text("'SERPER'"))
+    source_hash = Column(String, nullable=False, unique=True)
+    search_query = Column(Text)
+    identity_status = Column(String, nullable=False, default="UNVERIFIED", server_default=text("'UNVERIFIED'"))
+    contact_name = Column(String)
+    contact_email = Column(String)
+    contact_phone = Column(String)
+    contact_source_url = Column(Text)
+    contact_verification_status = Column(String, nullable=False, default="NOT_CHECKED", server_default=text("'NOT_CHECKED'"))
+    verification_notes = Column(Text)
+    review_status = Column(String, nullable=False, default="NEEDS_REVIEW", server_default=text("'NEEDS_REVIEW'"))
+    outreach_status = Column(String, nullable=False, default="HOLD", server_default=text("'HOLD'"))
+    score_breakdown_json = Column(Text)
+    raw_source_json = Column(Text)
+    created_at = Column(String, nullable=False, default=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at = Column(String, nullable=False, default=lambda: datetime.now(timezone.utc).isoformat(), onupdate=lambda: datetime.now(timezone.utc).isoformat())
+

@@ -127,12 +127,46 @@ OPENER_VARIANTS: dict[str, dict[str, str]] = {
             "The spoken opening already asked whether they stock instant coffee. Wait for the answer. "
             "If yes or maybe, say we supply clean instant coffee in glass jars (India's Cleanest "
             "Instant Coffee) and offer the catalogue. Never offer samples. Direct buyer terms on retail jars and jar packs: "
-            "25% trade discount + 5% cash discount (no MOQ). Never quote a flat 30% discount or 'up to 30% off'. No other "
+            "25% trade discount + 5% cash discount. Never quote a flat 30% discount or 'up to 30% off'. No other "
             "margin, discount, offer or price, never say 100%, never claim no chicory for Ultra Blend (it is a rich agglomerated coffee that contains chicory)."
         ),
         "opening": (
             "Namaste, main Purity Beans ki AI assistant hoon. {city_q}{benefit}"
         ),
+    },
+    # e4_offer text updated 8 Dec 2026 12:22 IST (Hiten: "factory rates" IS allowed, only
+    # "factory in Punjab" is banned; he wants the factory-rates pitch).
+    # e4_offer (founder-approved 2026-12-08, Hiten: "Yes to a new AI call opener";
+    # rollout left to us -> 50/50 A/B against e4_micro). Exact approved text.
+    # Lead with the offer in the first seconds (84% of answered calls hung up
+    # right after the greeting). Rollback: set OPENER_AB_E4OFFER_ENABLED = False.
+    "e4_offer": {
+        "label": "E4 offer opener: Vrini AI disclosure + factory rates / no middleman / full margin + sell/make question",
+        "instruction": (
+            "The spoken opening already introduced you as Vrini, the Purity Beans AI assistant, stated the trade terms "
+            "(coffee direct at factory rates, no middleman in between, so the full margin is theirs) and asked whether they sell or make instant coffee. "
+            "Wait for their answer. Do NOT re-introduce yourself and do NOT repeat the discount in your next line. "
+            "If they express interest or want details, offer to share the catalogue on WhatsApp. "
+            "If they request a callback, decline, or express frustration, politely say one short goodbye line and record the outcome immediately."
+        ),
+        "opening": "नमस्ते जी, Purity Beans से Vrini, AI assistant बोल रही हूँ। Coffee सीधे factory rates पर, बीच में कोई middleman नहीं, तो पूरा margin आपका। आपके यहाँ instant coffee बिकती है या बनती है?",
+    },
+    # e5_local (founder-approved 2026-12-09, Hiten t906u: "change hello to a more polite, friendly, playful yet
+    # authoritative, yet realistic tone. It must be a North Indian agent, female"). Local touch (Abohar coffee
+    # company) + AI disclosure + one simple question (are you the owner). No pitch, no claims. Replaces the e4_micro /
+    # e4_offer A/B on every cold dial. Rollback: restore variants.py.bak_20261209_opener.
+    "e5_local": {
+        "label": "E5 local opener: Abohar coffee company + Vrini AI disclosure + owner question",
+        "instruction": (
+            "The spoken opening already introduced you as Vrini, the Purity Beans AI assistant from an Abohar coffee company, "
+            "and asked if you are speaking with the owner. Wait for their answer. Do NOT re-introduce yourself and do NOT pitch yet. "
+            "If they say yes (haan / ji / main hi hoon / boliye): in one short warm line ask if they use or stock instant coffee at their place, then follow the normal flow. "
+            "If someone else decides (owner / GM / purchase): ask once who handles coffee purchase and for their direct or WhatsApp number, politely. "
+            "If it is only a hello, repeat the owner question once, shorter and friendlier. "
+            "If they request a callback, decline, or express frustration, politely say one short goodbye line and record the outcome immediately. "
+            "Tone: polite, friendly, lightly playful yet confident."
+        ),
+        "opening": 'नमस्ते जी, अबोहर की coffee company Purity Beans से Vrini बोल रही हूँ, एक AI assistant। क्या आप ही यहाँ के मालिक हैं?',
     },
 }
 
@@ -185,8 +219,27 @@ def opening_text(variant_id: str | None, city: str | None = None,
 # PINNED_OPENER. Rollback: /opt/purity-revenue-os/backups/fix-b-e4micro-*/rollback.sh
 PINNED_OPENER = "e4_micro"
 # 17 Nov 2026 (Hiten): the only opener on every AI call (Vrini).
-ALL_CALLS_OPENER = "e4_micro"
+ALL_CALLS_OPENER = "e5_local"  # 9 Dec 2026 (Hiten t906u): was e4_micro
 REMOVED_VARIANTS = frozenset({"baseline", "e1_short", "question_first"})
+
+# 8 Dec 2026: opener A/B test. Hiten approved the new opener ("Yes to a new AI
+# call opener") and left the rollout to us; we run it 50/50 against the current
+# e4_micro greeting. Arm is chosen deterministically per lead (sha256 of a
+# salted lead id), so every dial/retry to the same lead hears the same opener.
+# The chosen id is returned as opener_variant, which the dial hooks store in
+# call_results.opener_variant (exported to the learning ledger as `variant`).
+# Kill switch / rollback: OPENER_AB_E4OFFER_ENABLED = False -> 100% e4_micro.
+OPENER_AB_E4OFFER_ENABLED = False  # 9 Dec 2026 (Hiten t906u): A/B ended, e5_local on every dial; was True
+OPENER_AB_TEST_ID = "T261208-opener"
+OPENER_AB_NEW = "e4_offer"
+OPENER_AB_SALT = "T261208-opener"
+
+
+def opener_ab_arm(lead_id: int | None) -> str:
+    """'B' (e4_offer) or 'A' (e4_micro) for a lead; stable across attempts."""
+    import hashlib
+    h = hashlib.sha256(f"{OPENER_AB_SALT}:{lead_id}".encode("utf-8")).hexdigest()
+    return "B" if int(h[:8], 16) % 2 else "A"
 
 
 def approved_variants() -> list[str]:
@@ -218,6 +271,14 @@ def variant_stats(rows, business_type: str | None) -> dict[str, dict[str, Any]]:
             for k, v in agg.items()}
 
 
+def _learned_prior(variant: str) -> float:
+    try:
+        from app.services import learning_adaptation as _la
+        return _la.opener_prior(variant)
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
 def select_opener(*, lead_id: int | None, attempt: int, rows,
                   business_type: str | None, used_with_lead: list[str] | None = None,
                   approved: list[str] | None = None,
@@ -230,16 +291,33 @@ def select_opener(*, lead_id: int | None, attempt: int, rows,
     # /opt/purity-revenue-os/backups/call-audit-opener-rotation-20261117-2228/rollback.sh
     if ALL_CALLS_OPENER in OPENER_VARIANTS:
         stats = variant_stats(rows, business_type)
+        chosen = ALL_CALLS_OPENER
+        mode = "all_calls_vrini_17nov"
+        ab_arm = None
+        if (OPENER_AB_E4OFFER_ENABLED and lead_id is not None
+                and OPENER_AB_NEW in OPENER_VARIANTS):
+            ab_arm = opener_ab_arm(lead_id)
+            if ab_arm == "B":
+                chosen = OPENER_AB_NEW
+            mode = f"opener_ab_{OPENER_AB_TEST_ID}_{ab_arm}"
+        cands_ab = [ALL_CALLS_OPENER] + ([OPENER_AB_NEW] if ab_arm else [])
         return {
-            "opener_variant": ALL_CALLS_OPENER,
+            "opener_variant": chosen,
             "script_variant": SCRIPT_VARIANT,
-            "instruction": OPENER_VARIANTS[ALL_CALLS_OPENER]["instruction"],
-            "opening": opening_text(ALL_CALLS_OPENER),
-            "mode": "all_calls_vrini_17nov",
-            "candidates": [ALL_CALLS_OPENER],
-            "stats": {ALL_CALLS_OPENER: stats.get(ALL_CALLS_OPENER, {"connected": 0, "wins": 0,
-                                                                  "attempts": 0, "wilson_lb": None})},
+            "instruction": OPENER_VARIANTS[chosen]["instruction"],
+            "opening": opening_text(chosen),
+            "mode": mode,
+            "candidates": cands_ab,
+            "stats": {v: stats.get(v, {"connected": 0, "wins": 0,
+                                       "attempts": 0, "wilson_lb": None})
+                      for v in cands_ab},
+            "ab_test": OPENER_AB_TEST_ID if ab_arm else None,
+            "ab_arm": ab_arm,
             "threshold_connected": min_connected(),
+            # 1 Dec 2026 (Hiten t368u): learned opener prior from the Daily Sales
+            # Learning Loop - ADVISORY ONLY, logged for review. The opener stays
+            # pinned to e4_micro (Vrini, 17 Nov); this never changes the choice.
+            "learned_prior": _learned_prior(ALL_CALLS_OPENER),
         }
     # 13 Nov 2026 (Hiten): adaptation re-enabled. A pin is opt-in via
     # CALL_OPENER_PINNED; otherwise the approved set is explored/exploited

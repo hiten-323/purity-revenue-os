@@ -74,6 +74,21 @@ def main() -> int:
     from app.models.models import B2BLead
 
     enabled = (os.getenv("WHATSAPP_PACER_ENABLED", "0") or "0").strip().lower() in {"1", "true", "yes", "on"}
+    # 14 Nov 2026: AI-call opt-ins get ONE first-message draft from klaviyo_sync
+    # after Klaviyo confirms the consent. Approve only those, through the
+    # auto_send gates (OUTREACH_AUTO_SEND, 09:30-19:00 IST, whatsapp_pacer.eligible).
+    if enabled and not args.status:
+        try:
+            from app.services import auto_send
+            _db = SessionLocal()
+            try:
+                rep = auto_send.evaluate_whatsapp(_db, dry_run=False, only_source="AI_CALL_WHATSAPP_OPT_IN")
+                if rep.get("approved") or rep.get("blocked"):
+                    print("optin drafts approved=%s blocked=%s" % (rep.get("approved"), rep.get("blocked")))
+            finally:
+                _db.close()
+        except Exception as e:  # noqa: BLE001
+            print("optin draft approval skipped: %s" % type(e).__name__)
     pending = [(did, draft) for did, draft in whatsapp_drafts.next_approved()
                if draft.get("lead_id") != 1 and (_cold_outreach_enabled() or draft.get("lead_id") in allow_list_ids())]
 
@@ -104,34 +119,29 @@ def main() -> int:
 
     db = SessionLocal()
     try:
-        free, why = pacer.slot_free(db)
-        if not free:
-            print("no slot:", why); return 0
-        for did, draft in pending:
-            lead = db.query(B2BLead).filter(B2BLead.id == draft.get("lead_id")).first()
-            if lead is None or (not _cold_outreach_enabled() and lead.id not in allow_list_ids()):
-                continue
-            result = whatsapp_klaviyo.send_one_recipient(
-                lead, db, draft_id=str(did),
-                template_key=draft.get("template_key") or "",
-                params=draft.get("params") or {})
-            print("draft %s lead %s -> %s" % (did, lead.id, result.status))
-            if result.status in ("queued_to_klaviyo", "failed") and result.message_id:
-                from app.models.models import WorkflowEvent
-                from datetime import datetime
-                db.add(WorkflowEvent(
-                    lead_id=lead.id,
-                    event_type=("WHATSAPP_QUEUED_TO_KLAVIYO" if result.status == "queued_to_klaviyo"
-                                else "WHATSAPP_SEND_UNCONFIRMED"),
-                    actor="SYSTEM", channel="whatsapp",
-                    payload={"to": pacer.mask(getattr(lead, "consent_phone", "")),
-                             "provider": "klaviyo", "draft_id": str(did),
-                             "template_key": draft.get("template_key"),
-                             "unique_id": result.message_id, "reason": (result.reason or "")[:200]},
-                    occurred_at=datetime.utcnow()))
-                db.commit()
-                whatsapp_drafts.mark_sent(str(did), result.message_id)
-            return 0
+        # 7 Dec 2026: the same one-at-a-time lock the instant dispatcher holds; the draft is
+        # re-read under the lock, so a draft the instant path just sent is never sent twice.
+        try:
+            lock = pacer.OneAtATime()
+            lock.__enter__()
+        except BlockingIOError:
+            print("another WhatsApp send is in progress"); return 0
+        try:
+            free, why = pacer.slot_free(db)
+            if not free:
+                print("no slot:", why); return 0
+            from app.services import whatsapp_instant
+            for did, draft in pending:
+                if not whatsapp_drafts.approved_for(str(did), draft.get("lead_id")):
+                    continue
+                lead = db.query(B2BLead).filter(B2BLead.id == draft.get("lead_id")).first()
+                if lead is None or (not _cold_outreach_enabled() and lead.id not in allow_list_ids()):
+                    continue
+                result = whatsapp_instant.send_approved_draft(db, did, draft, lead)
+                print("draft %s lead %s -> %s" % (did, lead.id, result.status))
+                return 0
+        finally:
+            lock.__exit__(None, None, None)
     finally:
         db.close()
     return 0

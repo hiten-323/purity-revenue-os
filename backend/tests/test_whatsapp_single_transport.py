@@ -54,7 +54,7 @@ def test_no_module_hardcodes_a_whatsapp_provider_endpoint():
         rel = os.path.relpath(path, BACKEND)
         if rel in ALLOWED:
             continue
-        src = open(path, encoding="utf-8", errors="replace").read()
+        src = open(path, encoding="utf-8-sig", errors="replace").read()  # 1 Dec: tolerate a UTF-8 BOM (call_intelligence/listening.py)
         for node in ast.walk(ast.parse(src)):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if "backend.aisensy.com" in node.value:

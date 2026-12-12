@@ -46,13 +46,13 @@ export const CHANNELS: ChannelConfig[] = [
     divisions: ["distributor"],
     discoverySegments: ["distributor"],
     emailSubject: "Distribution Partnership — Purity Beans Premium Coffee | Pan-India",
-    emailBody: (n, c) => `${gr(n)}\n\nI am reaching out from Pure Pantry Provisions — the company behind Purity Beans, a premium coffee brand seeking strong distribution partners in ${c || "your region"}.\n\nWhat we offer:\n- Distributor margins 28-35%\n- Arabica + Robusta blends, FSSAI compliant\n- Barcode-ready packaging with field support\n- Free sample kit — no commitment required\n\nCould you spare 15 minutes this week for a quick call?${sig}`,
-    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nMain Hiten Jain hun — Purity Beans ka Founder.\n${c || "aapke sheher"} mein distribution ke liye email bheja tha. Mila?\n\n- Margin: 28-35%\n- Free sample kit\n\nKya is hafte 15 min milenge?\n+91 98889 97212`,
+    emailBody: (n, c) => `${gr(n)}\n\nI am reaching out from Pure Pantry Provisions — the company behind Purity Beans, a premium coffee brand seeking strong distribution partners in ${c || "your region"}.\n\nWhat we offer:\n- Direct terms: 25% trade + 5% cash discount on MRP (up to 30%), factory rates\n- Commission partners: 20% trade + 5% cash on MRP + 10% commission on invoice value, paid the first week of the next month\n- Arabica + Robusta blends, FSSAI compliant\n- Barcode-ready packaging with field support\n- Starter pack at factory rates — no obligation\n\nCould you spare 15 minutes this week for a quick call?${sig}`,
+    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nMain Hiten Jain hun — Purity Beans ka Founder.\n${c || "aapke sheher"} mein distribution ke liye email bheja tha. Mila?\n\n- Direct terms: 25% trade + 5% cash on MRP (up to 30%), factory rates\n- Starter pack at factory rates\n\nKya is hafte 15 min milenge?\n+91 98889 97212`,
     aiScript: (n, c) => [
       { label: "Opening",      text: `"Namaste, kya main ${n || "aap"} ji se baat kar sakta hun?"` },
       { label: "Introduction", text: `"Ji, main Purity Beans coffee ki taraf se call kar raha hun — email aur WhatsApp bheja tha."` },
       { label: "Hook",         text: `"Hum ${c || "aapke sheher"} mein distributor partner dhundh rahe hain. 5 minutes hain?"` },
-      { label: "Value Prop",   text: `"Distributor margin 28-35% aur free sample kit — koi commitment nahi."` },
+      { label: "Value Prop",   text: `"25% trade + 5% cash discount on MRP (up to 30%), factory rates, aur starter pack — koi commitment nahi."` },
       { label: "CTA",          text: `"Kya is hafte ek choti meeting rakh sakte hain?"` },
     ],
   },
@@ -61,13 +61,13 @@ export const CHANNELS: ChannelConfig[] = [
     divisions: ["retail", "modern_trade", "grocery"],
     discoverySegments: ["grocery"],
     emailSubject: "Stock Purity Beans Coffee — Retailer Partnership",
-    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans, a premium coffee brand building retail presence in ${c || "your region"}.\n\nWhy stock Purity Beans:\n- High retail margins (22-28%)\n- Fast-moving SKUs — 250g, 500g, 1kg formats\n- FSSAI certified, barcoded, shelf-ready\n- POS support & in-store visibility materials\n- Free trial stock for first order\n\nCan I send you a sample pack?${sig}`,
-    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans premium coffee ${c || "aapke store"} mein rakhne ke baare mein email kiya tha.\n\n- Retail margin: 22-28%\n- Ready shelf stock\n\nFree sample pack bhej sakta hun. 10 min milenge?\n+91 98889 97212`,
+    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans, a premium coffee brand building retail presence in ${c || "your region"}.\n\nWhy stock Purity Beans:\n- Direct terms: 25% trade + 5% cash discount on MRP (up to 30%), factory rates\n- Fast-moving SKUs — 250g, 500g, 1kg formats\n- FSSAI certified, barcoded, shelf-ready\n- POS support & in-store visibility materials\n- Starter pack available at factory rates\n\nCan I share our starter pack and rate card?${sig}`,
+    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans premium coffee ${c || "aapke store"} mein rakhne ke baare mein email kiya tha.\n\n- Direct terms: 25% trade + 5% cash on MRP (up to 30%), factory rates\n- Ready shelf stock\n\nStarter pack aur rate card share kar sakta hun. 10 min milenge?\n+91 98889 97212`,
     aiScript: (n, c) => [
       { label: "Opening", text: `"Namaste, ${n || "aap"} ji se baat ho sakti hai?"` },
       { label: "Pitch",   text: `"Purity Beans coffee ${c || "aapke area"} mein stock karne ke baare mein call kar raha tha."` },
-      { label: "Hook",    text: `"22-28% margin aur shelf-ready packaging — kya aap sample dekhna chahenge?"` },
-      { label: "CTA",     text: `"Kya is hafte sample pack bhej sakta hun?"` },
+      { label: "Hook",    text: `"25% trade + 5% cash discount on MRP (up to 30%), factory rates, aur shelf-ready packaging — kya rate card share karun?"` },
+      { label: "CTA",     text: `"Kya is hafte starter pack aur rate card share kar sakta hun?"` },
     ],
   },
   {
@@ -75,14 +75,14 @@ export const CHANNELS: ChannelConfig[] = [
     divisions: ["horeca"],
     discoverySegments: ["horeca"],
     emailSubject: "Premium Coffee Supply for Your Establishment | Purity Beans",
-    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans — we supply premium roasted coffee to hotels, restaurants and cafes in ${c || "your region"}.\n\nWhy Purity Beans for your establishment:\n- Freshly roasted Arabica & Robusta blends\n- Custom grind profiles for espresso, filter & French press\n- Competitive wholesale pricing with consistent supply\n- Free tasting session for your team\n\nWe would love to understand your current setup and volumes. Can we schedule a quick call?${sig}`,
-    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans se hun — ${c || "aapke establishment"} ke liye premium coffee supply par email kiya tha.\n\nFree tasting session arrange kar sakte hain. 10 min milenge?\n+91 98889 97212`,
+    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans — we supply premium roasted coffee to hotels, restaurants and cafes in ${c || "your region"}.\n\nWhy Purity Beans for your establishment:\n- Freshly roasted Arabica & Robusta blends\n- Custom grind profiles for espresso, filter & French press\n- Direct terms: 25% trade + 5% cash discount on MRP (up to 30%), factory rates\n- Consistent wholesale supply\n\nWe would love to understand your current setup and volumes. Can we schedule a quick call?${sig}`,
+    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans se hun — ${c || "aapke establishment"} ke liye premium coffee supply par email kiya tha.\n\nStarter pack aur rate card share kar sakte hain. 10 min milenge?\n+91 98889 97212`,
     aiScript: (n, c) => [
       { label: "Opening",  text: `"Namaste, ${n || "aap"} ji se baat ho sakti hai?"` },
       { label: "Pitch",    text: `"Purity Beans premium coffee supply ke baare mein call kar raha tha."` },
       { label: "Qualify",  text: `"Aap currently coffee kahan se lete hain aur monthly kitna use hota hai?"` },
-      { label: "Value",    text: `"Hum freshly roasted coffee wholesale price par dete hain — free tasting ke saath."` },
-      { label: "CTA",      text: `"Kya is hafte ek tasting session rakh sakte hain?"` },
+      { label: "Value",    text: `"Hum 25% trade + 5% cash discount on MRP (up to 30%), factory rates par dete hain."` },
+      { label: "CTA",      text: `"Kya is hafte rate card aur starter pack discuss kar sakte hain?"` },
     ],
   },
   {
@@ -104,13 +104,13 @@ export const CHANNELS: ChannelConfig[] = [
     divisions: ["corporate"],
     discoverySegments: ["corporate"],
     emailSubject: "Upgrade Your Office Coffee | Purity Beans Pantry Program",
-    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans. We supply premium coffee to corporate offices, factories, and institutions in ${c || "your region"} through our pantry subscription program.\n\nWhat we offer:\n- Monthly supply subscription (flexible quantities)\n- Freshly roasted beans & instant coffee blends\n- Auto-replenishment with 48-hr delivery\n- Significant cost saving vs. retail (30-40%)\n\nCould we understand your current coffee consumption and discuss a pilot?${sig}`,
-    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans se hun — ${c || "aapke office"} ke liye premium coffee pantry program par email kiya tha.\n\nRetail se 30-40% sasta. Pilot ke baare mein baat karein?\n+91 98889 97212`,
+    emailBody: (n, c) => `${gr(n)}\n\nI am Hiten from Purity Beans. We supply premium coffee to corporate offices, factories, and institutions in ${c || "your region"} through our pantry subscription program.\n\nWhat we offer:\n- Monthly supply subscription (flexible quantities)\n- Freshly roasted beans & instant coffee blends\n- Auto-replenishment with 48-hr delivery\n- Direct terms: 25% trade + 5% cash discount on MRP (up to 30%), factory rates\n\nCould we understand your current coffee consumption and discuss a pilot?${sig}`,
+    whatsappMsg: (n, c) => `Namaste ${n || ""}${n ? " ji" : ""}\n\nPurity Beans se hun — ${c || "aapke office"} ke liye premium coffee pantry program par email kiya tha.\n\nDirect terms: 25% trade + 5% cash on MRP (up to 30%), factory rates. Pilot ke baare mein baat karein?\n+91 98889 97212`,
     aiScript: (n, c) => [
       { label: "Opening", text: `"Namaste, ${n || "aap"} Admin/Procurement team se hain?"` },
       { label: "Pitch",   text: `"Purity Beans — office coffee pantry program ke baare mein call kar raha tha."` },
       { label: "Qualify", text: `"Aapke office mein kitne employees hain aur coffee kahan se aati hai?"` },
-      { label: "Value",   text: `"Hum monthly subscription dete hain — retail se 30-40% sasta, auto-replenishment ke saath."` },
+      { label: "Value",   text: `"Hum monthly subscription dete hain — 25% trade + 5% cash discount on MRP (up to 30%), factory rates, auto-replenishment ke saath."` },
       { label: "CTA",     text: `"Kya ek small pilot start kar sakte hain?"` },
     ],
   },
@@ -149,7 +149,7 @@ const STANDARD_PIPELINE = [
   { key: "ai_call",  label: "4. AI Call",       statuses: ["AI_CALLED"],                               color: "border-violet-800/30 bg-violet-900/10",   dot: "bg-violet-400" },
   { key: "founder",  label: "5. Founder Call",  statuses: ["FOUNDER_CALLED","REPLIED"],                color: "border-amber-800/30 bg-amber-900/10",     dot: "bg-amber-400"  },
   { key: "meeting",  label: "6. Meeting",       statuses: ["MEETING_BOOKED","MEETING_COMPLETED"],      color: "border-cyan-800/30 bg-cyan-900/10",       dot: "bg-cyan-400"   },
-  { key: "sample",   label: "7. Sample",        statuses: ["SAMPLE_SENT"],                             color: "border-orange-800/30 bg-orange-900/10",   dot: "bg-orange-400" },
+  { key: "sample",   label: "7. Starter pack",  statuses: ["SAMPLE_SENT"],                             color: "border-orange-800/30 bg-orange-900/10",   dot: "bg-orange-400" },
   { key: "proposal", label: "8. Proposal",      statuses: ["PROPOSAL_SENT"],                           color: "border-rose-800/30 bg-rose-900/10",       dot: "bg-rose-400"   },
   { key: "won",      label: "9. Won",           statuses: ["ORDER_WON","ONBOARDED"],                   color: "border-green-800/30 bg-green-900/10",     dot: "bg-green-400"  },
   { key: "reorder",  label: "10. Reorder",      statuses: ["REORDER_PREDICTED","ACCOUNT_GROWTH","UPSELL_OFFERED"], color: "border-teal-800/30 bg-teal-900/10", dot: "bg-teal-400"},
@@ -229,7 +229,7 @@ function TouchpointEngine({ channel, leads, updateStatus, showToast }: {
     if (stageKey === "founder")
       return <button onClick={() => updateStatus(lead.company, "MEETING_BOOKED")} className="cta-btn bg-cyan-600/20 hover:bg-cyan-600 text-cyan-400 hover:text-white border-cyan-600/30">Book Meeting</button>;
     if (stageKey === "meeting")
-      return <button onClick={() => updateStatus(lead.company, "SAMPLE_SENT")} className="cta-btn bg-orange-600/20 hover:bg-orange-600 text-orange-400 hover:text-white border-orange-600/30">Send Sample</button>;
+      return <button onClick={() => updateStatus(lead.company, "SAMPLE_SENT")} className="cta-btn bg-orange-600/20 hover:bg-orange-600 text-orange-400 hover:text-white border-orange-600/30">Send Starter Pack</button>;
     if (stageKey === "sample")
       return <button onClick={() => updateStatus(lead.company, "PROPOSAL_SENT")} className="cta-btn bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white border-rose-600/30">Send Proposal</button>;
     if (stageKey === "proposal")

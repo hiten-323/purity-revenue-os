@@ -16,7 +16,7 @@ UNMATCHED_REASONS = frozenset({
     "no_unique_local_lead",
     "no_unique_local_lead_for_destination",
 })
-RECORDED_CONSENT = frozenset({"EXPLICIT", "OPTED_IN"})
+RECORDED_CONSENT = frozenset({"EXPLICIT", "OPTED_IN", "NO_OBJECTION"})  # 7 Dec 2026 (Hiten 2:35/2:43 PM IST): AI_CALL_NO_OBJECTION
 REVOKED_CONSENT = frozenset({"REVOKED", "OPT_OUT", "REFUSED", "UNSUBSCRIBED"})
 UNBOUND_REASON = "a later WHATSAPP_CONSENT_UNBOUND event exists"
 BLOCKED_PROVIDER_CONSENT_REASON = (
@@ -224,18 +224,19 @@ def later_unbound_consent(lead, db=None) -> bool:
         WorkflowEvent.lead_id == lead_id,
         WorkflowEvent.event_type.in_(("WHATSAPP_CONSENT_RECORDED", "WHATSAPP_CONSENT_UNBOUND")),
     ).order_by(WorkflowEvent.id).all()
+    # 13 Nov 2026: an UNBOUND event only blocks while it is the LATEST word.
+    # The old scan returned True on the first unbound after any earlier consent,
+    # so a later re-recorded consent could never clear it.
     last_recorded = None
+    last_unbound = None
     for row in rows:
         if row.event_type == "WHATSAPP_CONSENT_RECORDED":
             last_recorded = row
-            continue
-        if last_recorded is None:
-            continue
-        recorded_at = last_recorded.occurred_at
-        unbound_at = row.occurred_at
-        if row.id > last_recorded.id or (recorded_at and unbound_at and unbound_at > recorded_at):
-            return True
-    return False
+        else:
+            last_unbound = row
+    if last_unbound is None or last_recorded is None:
+        return False
+    return last_unbound.id > last_recorded.id
 
 
 def uncleared_blocked_provider_consent(lead, db=None) -> bool:
@@ -256,15 +257,35 @@ def _queryable(db) -> bool:
     return db is not None and hasattr(db, "query")
 
 
+def _wa_block_cooldown_hours() -> int:
+    """How long a BLOCKED_NO_PROVIDER_EVENT hold lasts. 0 disables expiry."""
+    import os
+    try:
+        return max(0, int((os.getenv("WA_BLOCK_COOLDOWN_HOURS") or "72").strip()))
+    except ValueError:
+        return 72
+
+
 def _blocked_outbound(lead, db, status: str) -> bool:
     lead_id = getattr(lead, "id", None)
     if not _queryable(db) or not lead_id:
         return False
     from app.models.models import OutboundWhatsApp
-    return db.query(OutboundWhatsApp.id).filter(
+    q = db.query(OutboundWhatsApp.id).filter(
         OutboundWhatsApp.lead_id == lead_id,
         OutboundWhatsApp.status == status,
-    ).first() is not None
+    )
+    # 13 Nov 2026: "no provider event in 24h" (and Meta 131049 throttles) used
+    # to block a lead forever. Those are transient provider facts, not consent
+    # facts: expire them after a cooldown so one cooled-down retry is possible.
+    # BLOCKED_PROVIDER_CONSENT is deliberately NOT expiring.
+    if status == WA_BLOCKED_STATUS:
+        hours = _wa_block_cooldown_hours()
+        if hours > 0:
+            from datetime import datetime, timedelta
+            q = q.filter(OutboundWhatsApp.created_at >=
+                         datetime.utcnow() - timedelta(hours=hours))
+    return q.first() is not None
 
 
 def _flag_on(name: str, default: str = "0") -> bool:
@@ -346,7 +367,9 @@ def evidence_gaps(lead, *, evidence_hash_present: bool, provider_allows: bool,
     if blocked_no_provider_event:
         gaps.append(BLOCKED_NO_PROVIDER_EVENT_REASON)
     consent = _consent(lead)
-    if consent != "EXPLICIT":
+    _no_obj = (consent == "NO_OBJECTION"
+               and (getattr(lead, "consent_source", "") or "") == "AI_CALL_NO_OBJECTION")  # 7 Dec 2026
+    if consent != "EXPLICIT" and not _no_obj:
         gaps.append(f"consent_status={consent}")
     if consent in REVOKED_CONSENT:
         gaps.append(f"revocation consent_status={consent}")

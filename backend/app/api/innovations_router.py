@@ -128,6 +128,8 @@ async def inbound_lead_webhook(
             raise HTTPException(status_code=403, detail="Forbidden: Invalid webhook signature")
 
         signature_valid = True
+    else:
+        raise HTTPException(status_code=503, detail="Inbound webhook is not configured")
 
     try:
         payload = InboundLeadPayload(

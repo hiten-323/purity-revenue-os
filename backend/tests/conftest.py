@@ -26,6 +26,34 @@ test_failclosed_gate (its listener reads through a second connection).
 from __future__ import annotations
 import os as _os_offpeak
 _os_offpeak.environ.setdefault('AI_CALL_OFFPEAK_FRACTION', '1')  # 14 Oct: calling-window weighting is time-of-day dependent; neutral in tests
+# 23 Nov 2026: the category-day cold-retry policy is weekday/clock dependent. Legacy suites
+# pin the pre-23-Nov gates (= its kill-switch path); tests/test_cold_retry_policy_20261123.py
+# turns it on (production default ON when the variable is unset).
+_os_offpeak.environ.setdefault('AI_CALL_COLD_RETRY_POLICY', '0')
+_os_offpeak.environ.setdefault('AI_CALL_QUEUE_CUTOFF', '0')  # 23 Nov TA-13: the 18:30 IST queue cutoff is wall-clock dependent; neutral in tests (own tests: test_coldretry_pausefix_20261123.py)
+# 4 Dec 2026 (Hiten 1:48-1:52 PM IST "include all till a definite answer"): the three new behaviours default ON in
+# production when unset; legacy suites pin the pre-change gates (= each kill-switch path). The new
+# tests/test_founder_include_all_20261204.py turns them on explicitly.
+_os_offpeak.environ.setdefault('AI_CATALOGUE_FOUNDER_INCLUDE_ALL_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_CATALOGUE_KEEP_TRYING_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_UNANSWERED_RETRY_FOLLOWUP_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_SHARED_HOST_MATCH_FIX_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_HELD_FOUR_RELEASE_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_NAMED_CALLBACK_SLOT_ENABLED', '0')
+# 4 Dec 2026 6:28 PM IST (Hiten "All"): the six tweaks (tier C ring order, tier C daily cap, slot mix, catalogue delivery
+# proof, INTERESTED catalogue draft, lead_hunt free-text category) default ON in production when unset; legacy suites pin
+# the pre-change behaviour. tests/test_tweaks_20261204b.py turns them on explicitly.
+_os_offpeak.environ.setdefault('AI_UNANSWERED_RETRY_RING_ORDER_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_UNANSWERED_RETRY_DAILY_CAP_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_TIER_C_SLOT_MIX_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_CATALOGUE_DELIVERY_PROOF_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_INTERESTED_CATALOGUE_DRAFT_ENABLED', '0')
+_os_offpeak.environ.setdefault('AI_LEAD_HUNT_FREETEXT_CATEGORY_ENABLED', '0')
+# 4 Dec 2026 ~9 PM IST (Hiten 8:57 PM via Vrini): calling-first (category day is no longer a refusal) and the
+# date-scoped warm-first list default ON in production when unset; legacy suites pin the pre-change behaviour.
+# tests/test_calling_first_20261204.py turns them on explicitly.
+_os_offpeak.environ.setdefault('AI_CATEGORY_DAY_GATE_DISABLED', '0')
+_os_offpeak.environ.setdefault('AI_WARM_FIRST_LIST_ENABLED', '0')
 
 import sys
 from pathlib import Path
@@ -51,6 +79,11 @@ _PYTEST_DB = _os_offpeak.path.join(
 _os_offpeak.environ["DATABASE_URL"] = f"sqlite:///{_PYTEST_DB}"
 _os_email.environ["EMAIL_DAILY_STATE_FILE"] = _os_email.path.join(
     _tf_email.mkdtemp(prefix="pytest_email_"), "email_daily_count.json")
+# 30 Nov 2026 (Hiten "pause, fix, resume"): every other live state file goes to temp too.
+_tmp_live = _tf_email.mkdtemp(prefix="pytest_live_files_")
+# (pace / server-sends / box-ledger already resolve to "" under pytest; the sender guard did not.)
+_os_email.environ.setdefault("SENDER_GUARD_FILE", _os_email.path.join(_tmp_live, "sender_guard.json"))
+_os_email.environ["PURITY_TEST_MODE"] = "1"
 _os_email.environ["EMAIL_SENDING_ENABLED"] = "1"
 _os_email.environ["EMAIL_DAILY_CAP"] = "15"
 
@@ -138,3 +171,25 @@ def _reset_human_pace():
 def _isolated_email_counter(tmp_path, monkeypatch):
     monkeypatch.setenv("EMAIL_DAILY_STATE_FILE", str(tmp_path / "email_daily_count.json"))
     yield
+
+
+# 1 Dec 2026 (fixes-20261201-1926): SERVER_APPROVE_QUEUE=1 is now live in
+# backend/config/outreach_flags.env (Hiten "Fix all", 7:26 PM IST). Tests must
+# never read the live flags file through the cwd-relative default; a test that
+# wants the flag sets SERVER_APPROVE_QUEUE / SERVER_APPROVE_QUEUE_FLAGS itself.
+@_hp_pytest.fixture(autouse=True)
+def _no_live_outreach_flags(tmp_path, monkeypatch):
+    try:
+        from app.services import hiten_approve_queue as _hq
+    except Exception:
+        return
+    monkeypatch.setattr(_hq, "DEFAULT_FLAGS_FILE", str(tmp_path / "no_live_outreach_flags.env"))
+
+
+@_hp_pytest.fixture(autouse=True)
+def _legacy_tests_run_without_7day_repeat_rule(monkeypatch):
+    """3 Dec 2026 (Hiten t525u): the 7-day repeat exclusion (AI_DIAL_PRIORITY_7DAY_ENABLED)
+    supersedes the older same-day / cooldown / time-of-day retry expectations those tests assert.
+    They keep testing the legacy rules with the new rule off; tests/test_dial_priority_7day_20261203.py
+    deletes this env var and tests the new default-on behaviour."""
+    monkeypatch.setenv("AI_DIAL_PRIORITY_7DAY_ENABLED", "0")

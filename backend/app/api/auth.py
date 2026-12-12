@@ -42,6 +42,7 @@ def is_protected_webhook_path(path: str) -> bool:
         or path == "/api/v1/whatsapp/webhook"
         or path == "/api/v1/b2b/vapi-webhook"
         or path == "/api/v1/inbound/lead-webhook"
+        or path == "/api/v1/inbound/indiamart"
     )
 
 

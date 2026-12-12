@@ -221,6 +221,32 @@ def finalize_call(db, lead, *, fsm_key: str | None = None,
         answered=bool(meta.get("answered_at")) or None,
         opener_variant=meta.get("opener_variant"),
     )
+    # 13 Nov 2026: transcript mining. Turn what the customer actually said
+    # into lessons the NEXT dial's brief carries. Merge-only: never overwrites
+    # a tag the classifier already produced, never blocks the writeback.
+    try:
+        from app.services.call_intelligence.listening import mine as _mine_transcript
+        mined = _mine_transcript(transcript)
+        if mined:
+            if not cls.get("objections") and mined.get("objections"):
+                cls["objections"] = list(mined["objections"])
+            lessons = dict(cls.get("lessons") or {})
+            merged = {}
+            for kind in ("worked", "failed"):
+                vals = list(lessons.get(kind) or [])
+                for v in (mined.get("lessons") or {}).get(kind) or []:
+                    if v not in vals:
+                        vals.append(v)
+                merged[kind] = vals[:8]
+            cls["lessons"] = merged
+            ev = dict(cls.get("evidence") or {})
+            ev.update(mined.get("evidence") or {})
+            if mined.get("dnc_request"):
+                ev["dnc_request"] = True
+            cls["evidence"] = ev
+    except Exception as exc:  # noqa: BLE001
+        log.warning("transcript mining failed for lead %s: %s", getattr(lead, "id", None), exc)
+
     if result_override:
         cls.update({k: v for k, v in result_override.items() if v is not None})
 

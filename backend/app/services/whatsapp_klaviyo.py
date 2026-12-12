@@ -17,6 +17,7 @@ Never logs a full phone number or the API key.
 from __future__ import annotations
 
 import logging
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -180,6 +181,23 @@ def send_one_recipient(lead, db, *, draft_id: str, template_key: str = "",
         return SendResult("failed", "transport error %s" % type(exc).__name__, unique_id)
     if response.status_code == 202:
         log.info("klaviyo wa single event accepted lead %s", lead.id)
+        # 13 Nov 2026: without a ledger row, delivery truth never reached the
+        # database: the Klaviyo reconciler matches OutboundWhatsApp rows, so a
+        # send that Meta rejected stayed "queued" forever and the lead was never
+        # blocked or retried deliberately. One row per real send fixes that.
+        from app.models.models import OutboundWhatsApp
+        db.add(OutboundWhatsApp(
+            lead_id=lead.id,
+            recipient=phone,
+            message=template_key or "",
+            whatsapp_message_id=unique_id,
+            status="QUEUED_TO_KLAVIYO",
+            whatsapp_response=json.dumps({"provider": "klaviyo", "template_key": template_key,
+                                          "draft_id": draft_id, "requested_at":
+                                          datetime.now(timezone.utc).isoformat()}),
+            created_at=datetime.utcnow(),
+            queued_at=datetime.utcnow()))
+        db.flush()
         return SendResult("queued_to_klaviyo", "event accepted for one profile; delivery not confirmed",
                           unique_id, provider_accepted=True)
     log.warning("klaviyo wa single lead %s HTTP %s", lead.id, response.status_code)
@@ -224,12 +242,25 @@ class CallConsent:
     source: str = "AI_CALL"
 
 
+_ACCEPTED_CONSENT = {
+    ("EXPLICIT", "AI_CALL_WHATSAPP_REQUEST"): "AI_CALL",
+    ("NO_OBJECTION", "AI_CALL_NO_OBJECTION"): "AI_CALL_NO_OBJECTION",
+    ("EXPLICIT", "EMAIL_REPLY_WHATSAPP_REQUEST"): "EMAIL_REPLY",
+}
+
+
 def call_consent(db, lead) -> tuple["CallConsent | None", str]:
     """The consent record from the AI call, or (None, why). Never inferred."""
     from datetime import timedelta
-    if (getattr(lead, "consent_status", "") or "").upper() != "EXPLICIT":
-        return None, "consent is not EXPLICIT"
-    if (getattr(lead, "consent_source", "") or "") != "AI_CALL_WHATSAPP_REQUEST":
+    # 7 Dec 2026 (Hiten 2:35/2:43 PM IST): three recorded provenances may reach Klaviyo:
+    # an explicit yes on an AI call, a connected call with no clear no (NO_OBJECTION),
+    # and an email reply with a yes or a WhatsApp number. Each keeps its own label.
+    _st = (getattr(lead, "consent_status", "") or "").upper()
+    _src = (getattr(lead, "consent_source", "") or "")
+    _label = _ACCEPTED_CONSENT.get((_st, _src))
+    if _label is None:
+        if _st not in ("EXPLICIT", "NO_OBJECTION"):
+            return None, "consent is not EXPLICIT"
         return None, "consent was not recorded on an AI call"
     if getattr(lead, "do_not_call", False):
         return None, "lead is do_not_call"
@@ -253,6 +284,24 @@ def call_consent(db, lead) -> tuple["CallConsent | None", str]:
         return None, "could not check for a later unbound opt-in"
     if unb is not None:
         return None, "a later opt-in is unbound; founder must confirm"
+    if _label == "EMAIL_REPLY":
+        ref = ""
+        try:
+            from app.models.models import WorkflowEvent
+            ev = (db.query(WorkflowEvent).filter(WorkflowEvent.lead_id == lead.id,
+                                                 WorkflowEvent.event_type == "WHATSAPP_CONSENT_RECORDED")
+                  .order_by(WorkflowEvent.id.desc()).first())
+            pl = ev.payload if ev is not None else None
+            if isinstance(pl, str):
+                import json as _j
+                pl = _j.loads(pl)
+            if (pl or {}).get("source") == "EMAIL_REPLY_WHATSAPP_REQUEST":
+                ref = str((pl or {}).get("message_id") or "") or ("email-consent-%s" % ev.id)
+        except Exception:  # noqa: BLE001
+            ref = ""
+        if not ref:
+            return None, "no email reply evidence for the consent"
+        return CallConsent(consented_at=ts.astimezone(timezone.utc), call_id=ref, source="EMAIL_REPLY"), "ok"
     call_id = ""
     try:
         from sqlalchemy import text
@@ -280,7 +329,7 @@ def call_consent(db, lead) -> tuple["CallConsent | None", str]:
             call_id = ""
     if not call_id:
         return None, "no AI call id for the consent"
-    return CallConsent(consented_at=ts.astimezone(timezone.utc), call_id=str(call_id)), "ok"
+    return CallConsent(consented_at=ts.astimezone(timezone.utc), call_id=str(call_id), source=_label), "ok"
 
 
 def _key() -> str:
@@ -336,7 +385,7 @@ def _note_attempt(lead_id) -> None:
 
 
 def subscribe(lead, phone: str, consent: CallConsent, profile_id: str = "",
-              timeout: float = 15.0) -> tuple[bool, str]:
+              timeout: float = 15.0, historical: bool = True) -> tuple[bool, str]:
     """Record the call consent in Klaviyo: profile properties, then the WhatsApp
     marketing subscription (historical import with the consent time). No list
     relationship on the job (the 28 Oct list+consent job was accepted but never
@@ -350,14 +399,25 @@ def subscribe(lead, phone: str, consent: CallConsent, profile_id: str = "",
     if r.status_code not in (200, 201):
         return False, f"profile update HTTP {r.status_code}"
     pid = profile_id or ((r.json() or {}).get("data") or {}).get("id", "")
+    # 14 Nov 2026 (lead 1059): the historical import can be accepted (202) and
+    # never applied. Retries after the first use a plain subscribe (no
+    # consented_at, no list, so no double opt-in message).
+    marketing = {"consent": "SUBSCRIBED"}
+    if historical:
+        marketing["consented_at"] = at
     entry = {"type": "profile", "attributes": {"phone_number": phone, "subscriptions": {
-        "whatsapp": {"marketing": {"consent": "SUBSCRIBED", "consented_at": at}}}}}
+        "whatsapp": {"marketing": marketing}}}}
     if pid:
         entry["id"] = pid
-    job = {"data": {"type": "profile-subscription-bulk-create-job", "attributes": {
-        "custom_source": f"AI call {consent.call_id} (WhatsApp consent on the call)",
-        "historical_import": True,
-        "profiles": {"data": [entry]}}}}
+    attrs = {"custom_source": (f"Email reply {consent.call_id} (WhatsApp yes/number by email)"
+                               if consent.source == "EMAIL_REPLY" else
+                               f"AI call {consent.call_id} (connected call, no objection to WhatsApp)"
+                               if consent.source == "AI_CALL_NO_OBJECTION" else
+                               f"AI call {consent.call_id} (WhatsApp consent on the call)"),
+             "profiles": {"data": [entry]}}
+    if historical:
+        attrs["historical_import"] = True
+    job = {"data": {"type": "profile-subscription-bulk-create-job", "attributes": attrs}}
     r = httpx.post(f"{API}/profile-subscription-bulk-create-jobs", json=job, headers=_headers(),
                    timeout=timeout)
     if r.status_code != 202:
@@ -385,7 +445,9 @@ def ensure_subscribed(lead, phone: str, consent: CallConsent, timeout: float = 1
         if (datetime.now(timezone.utc) - last).total_seconds() < SUBSCRIBE_RETRY_MIN * 60:
             return False, f"klaviyo subscription pending ({state}); waiting for Klaviyo to apply it"
     try:
-        done, why = subscribe(lead, phone, consent, pid, timeout=timeout)
+        if state == "UNSUBSCRIBED":     # an opt-out is never overridden
+            return False, "klaviyo profile is UNSUBSCRIBED (opt-out); not re-subscribed, not sent"
+        done, why = subscribe(lead, phone, consent, pid, timeout=timeout, historical=not tries)
     except Exception as e:  # noqa: BLE001
         done, why = False, f"transport error {type(e).__name__}"
     _note_attempt(lead.id)

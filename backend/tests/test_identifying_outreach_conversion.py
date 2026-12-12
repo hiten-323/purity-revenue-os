@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """
 Unit and integration tests for Identifying, Outreach, and Conversion Logic.
 """
@@ -96,10 +97,10 @@ def test_outreach_draft_contains_starter_carton_and_whatsapp_bridge():
 
     draft = build_draft(lead, memory={}, sent_count=0, replied=False, days_since_last=None, signature="Hiten Sharma\nFounder")
     
-    # Direct purchase starter carton link present
-    assert "https://www.p3online.in/products/variety-box" in draft["body"]
-    assert "Variety Box starter pack (Rs 877" in draft["body"]
-    assert "Gourmet Duo Mini (Rs 570)" in draft["body"]
+    # 1 Dec 2026: Hiten 28 Nov (commit fde7f6f, "direct terms only") removed the Variety Box / Duo Mini
+    # bullets from cold drafts; the draft carries the direct-terms factory line instead, never a sample.
+    assert "Direct factory rates: 25% trade + 5% cash discount" in draft["body"]
+    assert "30%" not in draft["body"] and "sample" not in draft["body"].lower()
     
     # WhatsApp consent bridge present
     assert "reply with your WhatsApp number" in draft["body"] or "WhatsApp is more convenient" in draft["body"]
@@ -120,7 +121,7 @@ def test_outreach_followup_also_passes_wording_gate():
 
     draft = build_draft(lead, memory={"current_supplier": "Nescafe"}, sent_count=1, replied=False, days_since_last=4, signature="Hiten Sharma\nFounder")
     
-    assert "https://www.p3online.in/products/variety-box" in draft["body"]
+    assert "30%" not in draft["body"] and "sample" not in draft["body"].lower()  # 1 Dec: Variety Box link dropped 28 Nov (fde7f6f)
     ok, why = check_wording(draft["subject"], draft["body"])
     assert ok is True, f"Follow-up failed wording gate: {why}"
 
@@ -133,7 +134,7 @@ def test_conversion_commercial_checkout_link_accurate():
     assert link_info["url"] == "https://www.p3online.in/products/variety-box"
 
     mini_info = get_commercial_checkout_link("gourmet-duo-mini")
-    assert mini_info["price_inr"] == 570.0
+    assert mini_info["price_inr"] == 588.0
     assert mini_info["url"] == "https://www.p3online.in/products/gourmet-duo-mini"
 
 

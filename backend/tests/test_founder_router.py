@@ -208,7 +208,9 @@ def test_a_number_read_out_on_the_call_reaches_the_pipeline(monkeypatch):
     )
     assert resp.status_code == 200, resp.text
     lead = session.get(B2BLead, lead.id)
-    assert lead.consent_phone == "9812345678"
+    # 1 Dec 2026: a number read out on the call is stored in the dialled number's
+    # format (+91 when the dialled number is +91), see _whatsapp_number_from_call.
+    assert lead.consent_phone == "+919812345678"
 
 
 def test_what_the_call_learned_reaches_the_pipeline(monkeypatch):

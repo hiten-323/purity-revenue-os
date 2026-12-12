@@ -135,13 +135,17 @@ def on_outreach_event(db: Session, event: OutreachEvent | dict) -> dict[str, Any
             if not agg or (agg.sample_size or 0) < MIN_EVIDENCE:
                 continue
             scope, key = "category_channel", f"{category}:{ch}"
+            # outreach_learning and outreach_lifecycle read reply_rate_pct.
+            # Writing the aggregate name "reply_rate" here meant the copy
+            # advisor never saw a learned reply rate.
+            pattern_metric = "reply_rate_pct" if metric_name == "reply_rate" else metric_name
             row = (
                 db.query(LearnedPattern)
-                .filter(LearnedPattern.scope == scope, LearnedPattern.key == key, LearnedPattern.metric == metric_name)
+                .filter(LearnedPattern.scope == scope, LearnedPattern.key == key, LearnedPattern.metric == pattern_metric)
                 .first()
             )
             if row is None:
-                row = LearnedPattern(scope=scope, key=key, metric=metric_name)
+                row = LearnedPattern(scope=scope, key=key, metric=pattern_metric)
                 db.add(row)
             row.value = float(agg.value or 0) * 100.0
             row.sample_size = int(agg.sample_size or 0)
@@ -205,3 +209,18 @@ def apply_correction(
     db.add(row)
     db.flush()
     return row
+
+
+def run_daily_learning(conn, day, box=None, window_days: int = 14, out_dir=None, write: bool = False) -> dict:
+    """1 Dec 2026 (Hiten t368u): Daily Sales Learning Loop entry point.
+
+    Builds the guarded next-day adaptation from real rows (sqlite3 connection,
+    read-only) - see outreach_intelligence/daily_learning.py. Advisory/ordering
+    only; never touches kill switches, eligibility, DND, caps or gates.
+    CLI: scripts/run_daily_learning_loop.py
+    """
+    from app.services.outreach_intelligence import daily_learning as _dl
+    ad = _dl.build_adaptation(conn, day, box=box, window_days=window_days)
+    if write and out_dir:
+        _dl.write_outputs(ad, out_dir)
+    return ad

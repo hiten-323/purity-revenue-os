@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """Warm follow-up after an AI call (29 Oct 2026, Hiten). Drafts only; never
 auto-approved; backup/second-brand framing; founder-call ask -> no message."""
 from __future__ import annotations
@@ -94,7 +95,7 @@ def test_interested_marks_warm_stops_sequence_and_drafts_one_unapproved_email(db
     assert d.status == "DRAFT" and d.approved_at is None
     assert "never auto-approved" in d.reason
     assert "backup or second instant coffee brand" in d.body
-    assert "up to 30% (25% trade discount + 5% cash discount)" in d.body
+    assert "25% trade" in d.body and "5% cash discount" in d.body and "30%" not in d.body
     assert wf.FACTORY_LINE in d.body
     assert "https://p3online.in/catalogue" in d.body
     assert "10-minute call" in d.body

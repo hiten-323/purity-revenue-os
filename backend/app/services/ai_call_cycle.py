@@ -239,6 +239,35 @@ def rotation_keys(lead, now_utc: datetime | None = None) -> tuple[int, int]:
     return off_day, (0 if _rotation_match(lead, cat) else 1)
 
 
+SLOT_MIX_ENV = "AI_TIER_C_SLOT_MIX_ENABLED"   # 4 Dec 2026 tweak 3 (default ON)
+
+
+def tier_c_slot_mix(now_utc: datetime | None = None) -> str | None:
+    """'C_FIRST' 13:00-16:00 IST, 'OTHERS_FIRST' 09:30-13:00 and 17:00-18:30 IST, else None (16:00-17:00 and
+    outside hours keep the standard order)."""
+    if (os.environ.get(SLOT_MIX_ENV, "1") or "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    t = ((now_utc or datetime.utcnow()) + timedelta(hours=5, minutes=30))
+    m = t.hour * 60 + t.minute
+    if 13 * 60 <= m < 16 * 60:
+        return "C_FIRST"
+    if 9 * 60 + 30 <= m < 13 * 60 or 17 * 60 <= m < 18 * 60 + 30:
+        return "OTHERS_FIRST"
+    return None
+
+
+def _is_first_dial(lead) -> bool:
+    return not int(getattr(lead, "ai_call_count", 0) or 0) and getattr(lead, "last_call_date", None) is None
+
+
+def _dp7p_rank(lead) -> int:
+    try:
+        from app.services import dial_priority_7day as _d
+        return _d.priority_rank(lead)
+    except Exception:  # noqa: BLE001
+        return 9
+
+
 def select_call_candidates(db, limit: int | None = None, rotation_now: datetime | None = None) -> list:
     """The dial queue for one cycle, prioritized by urgency, commercial tier and permission:
 
@@ -358,6 +387,128 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
         return _cap_fn is None or _cap_fn(lead, now=now, db=db) is None
     explicit_cb_leads = [l for l in explicit_cb_leads if _explicit_due(l)]
     explicit_ids = {l.id for l in explicit_cb_leads}
+
+    # 0. 4 Dec 2026 9 PM IST (Hiten 8:57 PM via Vrini): date-scoped WARM-FIRST list
+    # (config/warm_first_list.json, valid_date = today IST) goes ahead of every tier. Same
+    # base_dialable_filter, voice / fabricated / 6-series checks and per-lead 2/day + gap as the
+    # warm tier; a named callback slot is kept (the lead waits for it); founder-owned leads are
+    # still removed by WarmIndex below unless the entry explicitly waives it; standing rules,
+    # call_refusal and may_place_ai_call re-check at dispatch. Lifts only the 7-day repeat rule.
+    # Kill switch: AI_WARM_FIRST_LIST_ENABLED=0.
+    wf_leads = []
+    try:
+        from app.services.call_intelligence import warm_first_list as _wfl
+        if _wfl.enabled():
+            _wf_pick, _wf_skip = _wfl.select(db, base_dialable_filter, now=now)
+            for l in _wf_pick:
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    continue
+                if _fcp.daily_attempt_refusal(l, now=now, db=db) is not None:
+                    continue
+                wf_leads.append(l)
+    except Exception:  # noqa: BLE001 - this tier never breaks the rest of the queue
+        wf_leads = []
+    wf_ids = {l.id for l in wf_leads}
+
+    # 1a. 3 Dec 2026 (Hiten t830u via B-B Conversion): catalogue follow-up calls.
+    # Leads that already received the catalogue are called 3 days after delivery,
+    # Mon-Sat 09:30-19:00 IST, unanswered -> later day + different time slot,
+    # 4 unanswered -> park 30 days (call_intelligence/catalogue_followup_call.py).
+    # Same base_dialable_filter, voice / 6-series / daily-cap checks as the warm
+    # tier; founder-owned leads are removed by WarmIndex below and
+    # may_place_ai_call re-checks at dispatch. Kill switch: AI_CATALOGUE_FOLLOWUP_ENABLED=0.
+    cat_fu_leads = []
+    _cfc = None
+    try:
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        if _cfc.enabled():
+            for l in _cfc.select_due(db, base_dialable_filter, now=now):
+                if l.id in explicit_ids:
+                    _cfc._log_decision(l, "SKIP", "PICKER", "explicit callback tier owns it", now)
+                    continue
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    _cfc._log_decision(l, "SKIP", "PICKER", "not voice-dialable / held", now)
+                    continue
+                _dar = _fcp.daily_attempt_refusal(l, now=now, db=db)
+                if _dar is not None:
+                    _cfc._log_decision(l, "SKIP", "PICKER", "daily attempt cap/gap: %s" % _dar, now)
+                    continue
+                cat_fu_leads.append(l)
+    except Exception:  # noqa: BLE001 - this tier never breaks the rest of the queue
+        cat_fu_leads = []
+    cat_fu_ids = {l.id for l in cat_fu_leads}
+
+    # 1b. 2 Dec 2026 (Hiten t372u "fix remaining"): due / overdue WARM follow-ups
+    # (INTERESTED, WHATSAPP_OPT_IN, sample/meeting asked) go right after explicit
+    # callbacks and ahead of every cold / retry dial, ordered by urgency then
+    # Abohar radius ring then distance. Only leads that pass base_dialable_filter
+    # (DNC, opt-out, phone trust, status), the voice/fabricated/6-series checks and
+    # the per-lead 2/day cap + 180/45-min gap enter; founder-owned leads are still
+    # removed by WarmIndex below and may_place_ai_call re-checks at dispatch.
+    # Kill switch: AI_CALL_WARM_FOLLOWUP_PRIORITY=0.
+    warm_fu_leads = []
+    try:
+        if _fcp.warm_followup_enabled():
+            from app.services.lead_ordering import radius_ring as _ring, distance_val as _dv
+            from app.services.warm_call_policy import cold_override as _cold_ov
+            _wq = (
+                db.query(B2BLead)
+                .filter(
+                    *base_dialable_filter,
+                    B2BLead.next_followup_date.isnot(None),
+                    B2BLead.outreach_stage.isnot(None),
+                    B2BLead.outreach_stage.notin_(sorted(_fcp.WARM_FOLLOWUP_EXCLUDED_STAGES)),
+                    or_(
+                        B2BLead.call_outcome_last.in_(sorted(_fcp.WARM_FOLLOWUP_OUTCOMES)),
+                        B2BLead.outreach_stage == "AI_INTEREST_DETECTED",
+                    ),
+                )
+            )
+            for l in _wq.all():
+                if l.id in explicit_ids or l.id in cat_fu_ids or not _fcp.warm_followup_reason(l, now=now):
+                    continue
+                # 3 Dec 2026: a catalogue-sent lead follows the catalogue cadence instead.
+                if _cfc is not None and _cfc.enabled() and _cfc.owns(db, l, now=now):
+                    continue
+                if _cold_ov(l):
+                    continue
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    continue
+                if _fcp.daily_attempt_refusal(l, now=now, db=db) is not None:
+                    continue
+                warm_fu_leads.append(l)
+            warm_fu_leads.sort(key=lambda l: (_fcp.warm_followup_urgency(l, now), _ring(l), _dv(l), l.id))
+    except Exception:  # noqa: BLE001 - the warm tier never breaks the cold queue
+        warm_fu_leads = []
+    warm_fu_ids = {l.id for l in warm_fu_leads}
+
+    # 1c. 4 Dec 2026 (Hiten 1:50 PM IST via B-B Conversion): UNANSWERED-RETRY follow-up for leads with
+    # NO catalogue whose earlier AI dials never reached a conversation (busy / no answer / not reachable /
+    # SIP pre-ring failure / hang-up with no outcome). After callbacks, catalogue and warm follow-ups,
+    # before generic cold. Not subject to the 7-day repeat rule, the category-day gate or the 3-in-30 /
+    # 168 h cooldown; no attempt cap, no park; slot rotation + 2/day + working hours + every exclusion.
+    # Kill switch: AI_UNANSWERED_RETRY_FOLLOWUP_ENABLED=0.
+    unans_leads = []
+    unans_over_ids: set = set()   # 4 Dec 2026 tweak 2: tier C leads held back by the daily cap
+    _unans = None
+    try:
+        from app.services.call_intelligence import unanswered_retry_followup as _unans
+        if _unans.enabled():
+            _unans_all, _unans_room = _unans.select_due(db, base_dialable_filter, now=now, defer_cap=True)
+            for l in _unans_all:
+                if _unans_room is not None and len(unans_leads) >= _unans_room:
+                    unans_over_ids.add(l.id)      # tweak 2: held back by the daily cap (applied after the filters below)
+                    continue
+                if l.id in explicit_ids or l.id in cat_fu_ids or l.id in warm_fu_ids:
+                    continue
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    continue
+                if _fcp.daily_attempt_refusal(l, now=now, db=db) is not None:
+                    continue
+                unans_leads.append(l)
+    except Exception:  # noqa: BLE001 - this tier never breaks the rest of the queue
+        unans_leads = []
+    unans_ids = {l.id for l in unans_leads}
 
     remaining_limit = (limit - len(explicit_cb_leads)) if limit is not None else None
 
@@ -503,14 +654,123 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
             return 1
         return 2
 
-    from app.services.lead_ordering import ring_category_small_key as _rcs_key
+    from app.services.lead_ordering import ring_category_small_key as _rcs_base
+
+    # 1 Dec 2026 (Hiten t368u): call channel for the learned tie-break (buyer-type
+    # best IST slot). Only reorders inside Hiten's ring > category > new/small key;
+    # every dial gate below (call_refusal, 3-in-30, cooldown, warm-only, 2/day) is unchanged.
+    def _rcs_key(l, now_utc=None):
+        return _rcs_base(l, now_utc=now_utc, channel="call")
     _rot_now = rotation_now or now
+    # 2 Dec 2026 (Hiten t378u, TOD retry rotation): inside the same radius ring
+    # and today's-category rank, fresh never-dialled leads go before unanswered
+    # retries (whose current bucket cold_retry_policy already approved), so the
+    # current city is worked through morning/afternoon/evening before the next
+    # ring. AI_CALL_TOD_RETRY_ROTATION=0 restores the old key exactly.
+    _tod_order = _crp.tod_enabled()
+
+    def _ring_key(l, fresh):
+        k = _rcs_key(l, now_utc=_rot_now)
+        if not _tod_order:
+            return k
+        return tuple(k[:2]) + (0 if fresh else 1,) + tuple(k[2:])
     # Ring > category > new/small ordering, then urgency/fit/retry tie-breakers
-    pool = [((_rcs_key(l, now_utc=_rot_now), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 0, i), l) for i, l in enumerate(retry_leads)]
-    pool += [((_rcs_key(l, now_utc=_rot_now), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 1, i), l) for i, l in enumerate(cold_leads)]
+    pool = [((_ring_key(l, False), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 0, i), l) for i, l in enumerate(retry_leads)]
+    pool += [((_ring_key(l, True), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 1, i), l) for i, l in enumerate(cold_leads)]
     pool.sort(key=lambda kv: kv[0])
     merged = [l for _, l in pool]
-    chosen = explicit_cb_leads + merged
+    _general = [l for l in merged if l.id not in warm_fu_ids and l.id not in explicit_ids and l.id not in cat_fu_ids
+                and l.id not in unans_ids
+                and l.id not in unans_over_ids]
+    # 3 Dec 2026 (Hiten t525u "A to e" via Vrini): dial priority + 7-day repeat exclusion.
+    # Order: due callbacks > catalogue follow-ups > due warm follow-ups > INTERESTED >
+    # lead_hunt > cold. Leads dialled in the last 7 days are dropped from the general/cold
+    # pool (due callbacks, catalogue cadence and warm follow-ups keep their own tiers);
+    # may_place_ai_call re-checks. Kill switch: AI_DIAL_PRIORITY_7DAY_ENABLED=0.
+    try:
+        from app.services import dial_priority_7day as _dp7
+        _general = _dp7.order_and_filter(_general, db, now=now)
+    except Exception:  # noqa: BLE001 - never breaks the queue; the pre-dial gate still applies
+        pass
+    # 4 Dec 2026: the unanswered-retry tier sits after due callbacks, catalogue and warm follow-ups and
+    # BEFORE generic cold. INTERESTED and lead_hunt leads (3 Dec priority order) keep their place ahead of
+    # it, so a fresh lead-hunt lead (e.g. #3110) is never starved behind hundreds of retries.
+    _gen_pri, _gen_rest = [], _general
+    try:
+        from app.services import dial_priority_7day as _dp7p
+        if _dp7p.enabled():
+            _gen_pri = [l for l in _general if _dp7p.priority_rank(l) <= 1]
+            _gen_rest = [l for l in _general if _dp7p.priority_rank(l) > 1]
+    except Exception:  # noqa: BLE001
+        _gen_pri, _gen_rest = [], _general
+    _head = explicit_cb_leads + cat_fu_leads + [l for l in warm_fu_leads if l.id not in cat_fu_ids]
+    if wf_ids:
+        # 4 Dec 2026 9 PM: warm-first list ahead of everything; drop its leads from every later tier.
+        _head = wf_leads + [l for l in _head if l.id not in wf_ids]
+        _gen_pri = [l for l in _gen_pri if l.id not in wf_ids]
+        _gen_rest = [l for l in _gen_rest if l.id not in wf_ids]
+        unans_leads = [l for l in unans_leads if l.id not in wf_ids]
+    # 7 Dec 2026 (Hiten 2:35 PM + 2:42 PM IST): DAILY NEW-LEAD tier. Up to 30 never-called
+    # leads a day (today's cold-email list first, then fresh lead-hunt leads in ring order),
+    # right after due callbacks / catalogue / warm follow-ups. Once the day's room is used,
+    # other never-called leads are dropped from the general queue (follow-ups are outside
+    # the 30). Kill switch: AI_DAILY_NEW_LEADS_ENABLED=0. See call_intelligence/daily_new_leads.py.
+    try:
+        from app.services.call_intelligence import daily_new_leads as _dnl
+        if _dnl.enabled():
+            _nl_room = _dnl.room(db, now)
+            _head_ids = {l.id for l in _head}
+            _nl_leads = []
+            for l in _dnl.select(db, base_dialable_filter, now=now):
+                if len(_nl_leads) >= _nl_room:
+                    break
+                if l.id in _head_ids:
+                    continue
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    continue
+                if _fcp.daily_attempt_refusal(l, now=now, db=db) is not None:
+                    continue
+                _nl_leads.append(l)
+            _nl_ids = {l.id for l in _nl_leads}
+            _nl_extra = [max(0, _nl_room - len(_nl_leads))]
+
+            def _nl_keep(l):
+                if l.id in _nl_ids:
+                    return False
+                if _dnl.is_new(l):
+                    if _nl_extra[0] <= 0:
+                        return False
+                    _nl_extra[0] -= 1
+                return True
+            _gen_pri = [l for l in _gen_pri if _nl_keep(l)]
+            unans_leads = [l for l in unans_leads if _nl_keep(l)]
+            _gen_rest = [l for l in _gen_rest if _nl_keep(l)]
+            _head = _head + _nl_leads
+    except Exception:  # noqa: BLE001 - this tier never breaks the rest of the queue
+        pass
+    _mix = tier_c_slot_mix(now)
+    if _mix == "C_FIRST":
+        # 13:00-16:00 IST: tier C preferred (INTERESTED stays ahead of it).
+        _p0 = [l for l in _gen_pri if _dp7p_rank(l) == 0]
+        chosen = _head + _p0 + unans_leads + [l for l in _gen_pri if _dp7p_rank(l) != 0] + _gen_rest
+    elif _mix == "OTHERS_FIRST":
+        # 09:30-13:00 and 17:00-18:30 IST: catalogue/callbacks/warm (above), INTERESTED, lead_hunt, FIRST dials,
+        # then tier C only fills idle capacity (never dead air), then the rest.
+        _first = [l for l in _gen_rest if _is_first_dial(l)]
+        _first_ids = {l.id for l in _first}
+        chosen = (_head + _gen_pri + _first + unans_leads
+                  + [l for l in _gen_rest if l.id not in _first_ids])
+    else:
+        chosen = _head + _gen_pri + unans_leads + _gen_rest
+    if unans_over_ids:
+        chosen = [l for l in chosen if l.id not in unans_over_ids]
+    # 3 Dec 2026: standing never-dial numbers (8591977190) + duplicate-phone rows are
+    # dropped at pick time too (may_place_ai_call already refuses them at dispatch).
+    try:
+        from app.services.call_intelligence.standing_rules import call_blocked as _sr_blocked
+        chosen = [l for l in chosen if not _sr_blocked(l)]
+    except Exception:  # noqa: BLE001
+        pass
     dialable = [lead for lead in chosen if call_refusal(lead, db) is None]
     # 17 Nov 2026 picker fix: skip non-explicit leads already refused by the
     # dispatch gate for rolling 3-per-30-day cooling, or still inside the
@@ -521,11 +781,31 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
     def _blocked_by_gate_spacing(lead):
         if is_explicit_callback(lead, now=now):
             return False
+        if lead.id in wf_ids:
+            # 4 Dec 2026 9 PM warm-first list: 3-in-30 cooling still applies; the 168 h cold retry
+            # cooldown (= the 7-day repeat rule) is lifted for the listed date only.
+            recent, _latest = recent_ai_attempt_count(lead, now=now, db=db)
+            return recent >= MAX_AI_CALL_ATTEMPTS_PER_LEAD
+        if lead.id in cat_fu_ids:
+            # catalogue follow-up: its own cadence governs (4 Dec: no attempt cap / no park).
+            return False
+        if lead.id in unans_ids:
+            # 4 Dec 2026: unanswered-retry follow-up: its own slot / 2-per-day cadence governs; the 3-in-30
+            # cooling and the 168 h cooldown do not apply to this class (re-checked at dispatch).
+            return False
+        if lead.id in warm_fu_ids:
+            # warm follow-up: 3-in-30 cooling still applies; the 168 h COLD retry
+            # cooldown does not (2/day cap + 180-min gap were checked above and
+            # are re-checked by may_place_ai_call at dispatch).
+            recent, _latest = recent_ai_attempt_count(lead, now=now, db=db)
+            return recent >= MAX_AI_CALL_ATTEMPTS_PER_LEAD
         # 25 Nov 2026: 3 AI attempts in 30 days cooling rule must skip over blocked leads
         # so later eligible leads still get dialled. Checked before CRP so cooling leads
         # are always skipped.
         recent, _latest = recent_ai_attempt_count(lead, now=now, db=db)
-        if recent >= MAX_AI_CALL_ATTEMPTS_PER_LEAD:
+        # 2 Dec 2026 (Hiten t378u): TOD-rotation leads are capped by
+        # cold_retry_policy (6 unanswered / number, 2/day, bucket rotation) instead.
+        if recent >= MAX_AI_CALL_ATTEMPTS_PER_LEAD and not _crp.tod_governs(lead, db, now):
             return True
         # 23 Nov 2026: unreached leads follow cold_retry_policy (checked above),
         # not the 168 h cooldown.
@@ -591,6 +871,33 @@ def past_queue_cutoff(now_utc: datetime | None = None) -> bool:
 
 def queue_cutoff_callbacks_exempt() -> bool:
     return _flag(QUEUE_CUTOFF_CB_EXEMPT_ENV)
+
+
+# 4 Dec 2026 (Hiten 8:09 AM IST "Do all the fixes", TA-50 audit): the 18:30 queue
+# cutoff clipped the catalogue follow-up evening slot (16:00-19:00 IST). A catalogue
+# follow-up that is DUE now may still be queued after the cutoff, but never at or
+# after 19:00 IST and never on Sunday (the outer calling window is not extended).
+# may_place_ai_call re-checks "due" at dispatch.
+# Kill switch: AI_CALL_QUEUE_CUTOFF_CATALOGUE_EXEMPT=0 (callbacks only, as before).
+QUEUE_CUTOFF_CATALOGUE_EXEMPT_ENV = "AI_CALL_QUEUE_CUTOFF_CATALOGUE_EXEMPT"
+CATALOGUE_OUTER_END_IST = (19, 30)  # 7 Dec 2026 (Hiten 2:45 PM IST "make outreach activity till 7:30"): window end 19:00 -> 19:30 IST.
+
+
+def catalogue_cutoff_exempt(db, lead, now_utc: datetime | None = None) -> bool:
+    if not _flag(QUEUE_CUTOFF_CATALOGUE_EXEMPT_ENV):
+        return False
+    now_utc = now_utc or datetime.utcnow()
+    ist = now_utc + timedelta(hours=5, minutes=30)
+    if ist.weekday() == 6:
+        if not ((11, 0) <= (ist.hour, ist.minute) < (18, 0)):
+            return False
+    elif (ist.hour, ist.minute) >= CATALOGUE_OUTER_END_IST:
+        return False
+    try:
+        from app.services.call_intelligence import catalogue_followup_call as _cfc
+        return _cfc.due_reason(db, lead, now=now_utc) is not None
+    except Exception:  # noqa: BLE001 - fail closed: held like any other lead
+        return False
 
 
 def run_cycle(db, limit: int | None = None, dry_run: bool = False) -> dict:
@@ -698,7 +1005,8 @@ def run_cycle(db, limit: int | None = None, dry_run: bool = False) -> dict:
     for lead in select_call_candidates(db, limit=scan_window):
         if dialed >= budget:
             break
-        if _cb_only and not is_explicit_callback(lead, now=datetime.utcnow()):
+        if _cb_only and not is_explicit_callback(lead, now=datetime.utcnow()) \
+                and not catalogue_cutoff_exempt(db, lead):
             refused.append({"lead_id": lead.id, "reason": "queue_cutoff: after %02d:%02d IST, callbacks only" % queue_cutoff_ist()})
             continue
         from app.services.supplier_guard import is_supplier as _is_sup

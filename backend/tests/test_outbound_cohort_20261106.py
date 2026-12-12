@@ -54,7 +54,7 @@ def test_caps_cannot_be_raised(monkeypatch):
     monkeypatch.setenv("AI_CALL_MAX_INFLIGHT", "4")
     monkeypatch.setenv("WA_MAX_PER_HOUR", "50")
     monkeypatch.setenv("WA_DAILY_CAP", "100")
-    assert effective("AI_CALL_CYCLE_MAX_DIALS") == 1
+    assert effective("AI_CALL_CYCLE_MAX_DIALS") == 6  # 1 Dec 2026: json ceiling 6 (FIXES_20261127_VRINI.md); env 9 cannot raise it
     assert effective("AI_CALL_MAX_INFLIGHT") == 1
     assert effective("WA_MAX_PER_HOUR") == 6
     assert effective("WA_DAILY_CAP") == 25

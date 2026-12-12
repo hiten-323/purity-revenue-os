@@ -20,45 +20,35 @@ from app.api.founder_router import router as founder_router
 from app.api.whatsapp_gateway import router as whatsapp_gateway_router
 from app.api.marketplace_router import router as marketplace_router
 from app.api.innovations_router import router as innovations_router
+from app.api.indiamart_inbound import router as indiamart_inbound_router
 from app.database.database import engine, Base, get_db
 from app.database.schema import assert_schema_compatible
 from app.api.auth import is_protected_webhook_path, require_api_admin
 import redis
 
-app = FastAPI(title="Purity Beans AI Operating System")
+app = FastAPI(title="Purity Beans AI Operating System", docs_url=None, redoc_url=None, openapi_url=None)
 
-# Read-only does not mean public. These endpoints expose operational, CRM,
-# marketplace, Shopify, webhook or founder data and therefore require the same
-# admin credential as state-changing API routes.
-SENSITIVE_GET_PATHS = {
-    "/api/v1/dashboard",
-    "/api/v1/sales",
-    "/api/v1/inventory",
-    "/api/v1/marketplaces",
-    "/api/v1/recommendations",
-    "/api/v1/founder/dashboard",
-    "/api/v1/founder/decision-dashboard",
-    "/api/v1/crew/status",
-    "/api/v1/shopify/snapshot",
-    "/api/v1/shopify/orders",
-    "/api/v1/shopify/inventory",
-    "/api/v1/webhooks/shopify/events",
-    # call learning loop: founder follow-up list carries company names
-    "/api/v1/outreach-intelligence/calls",
-    "/api/v1/settings",
+PUBLIC_GET_PATHS = {
+    "/api/v1/health", "/api/v1/ping",
+    "/api/v1/outreach/status", "/api/v1/outreach-status",
+    "/api/v1/outreach/status/health", "/api/v1/outreach/report",
 }
+
+
+def _is_public_get_path(path: str) -> bool:
+    if path in PUBLIC_GET_PATHS:
+        return True
+    import re
+    return bool(re.fullmatch(r"/api/v1/b2b/track/open/[0-9]+", path))
 
 
 @app.middleware("http")
 async def protect_api(request: Request, call_next):
     path = request.url.path
-    is_mutation = (
-        path.startswith("/api/v1/")
-        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        and not is_protected_webhook_path(path)
-    )
-    is_sensitive_get = request.method == "GET" and path in SENSITIVE_GET_PATHS
-    if is_mutation or is_sensitive_get:
+    is_api = path.startswith("/api/v1/")
+    is_mutation = is_api and request.method in {"POST", "PUT", "PATCH", "DELETE"} and not is_protected_webhook_path(path)
+    is_protected_read = is_api and request.method in {"GET", "HEAD"} and not _is_public_get_path(path)
+    if is_mutation or is_protected_read:
         try:
             require_api_admin(request)
         except HTTPException as exc:
@@ -446,6 +436,7 @@ app.include_router(founder_router, prefix="/api/v1")
 app.include_router(whatsapp_gateway_router, prefix="/api/v1")
 app.include_router(marketplace_router, prefix="/api/v1")
 app.include_router(innovations_router, prefix="/api/v1")
+app.include_router(indiamart_inbound_router, prefix="/api/v1")
 
 @app.get("/")
 def read_root():

@@ -1,3 +1,4 @@
+# 1 Dec 2026 hardening: updated to Hiten-approved 28 Nov copy (1:10/1:25 PM IST, commit fde7f6f: direct terms only, 25% trade + 5% cash; no bare 30%).
 """e3: e3_hook opener, fit-gate queue order, same-day founder callback."""
 from __future__ import annotations
 
@@ -20,11 +21,11 @@ def test_e3_opening_city_disclosure_and_margin_only_for_distributors():
         assert t.startswith("Namaste, main Purity Beans ki AI assistant")
         assert script_discloses(t)[0]
         assert "100%" not in t and "chicory" not in t.lower() and "{" not in t
-    assert "Pune mein" in d and ("30% margin" in d or "30% tak margin" in d)
+    assert "Pune mein" in d and "direct factory rates (25% trade + 5% cash discount)" in d and "30%" not in d
     assert "Pune mein" in r and "margin" not in r and "%" not in r
     assert "margin" not in n and n.split(". ")[1].startswith("Kya aap instant coffee")
     assert "margin" not in opening_text("e3_hook", "Delhi", "retail kirana")
-    assert ("30% margin" in opening_text("e3_hook", "Delhi", "Wholesaler") or "30% tak margin" in opening_text("e3_hook", "Delhi", "Wholesaler"))
+    assert "25% trade + 5% cash discount" in opening_text("e3_hook", "Delhi", "Wholesaler") and "30%" not in opening_text("e3_hook", "Delhi", "Wholesaler")
     lead = NS(city="Jaipur", segment="distributor", business_type=None, contact_name=None, first_name=None)
     assert "Jaipur mein" in opening_for(lead, "e3_hook")
 

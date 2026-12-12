@@ -41,7 +41,7 @@ _TAIL = re.compile(
     r"\s*[\|\u2013\u2014]\s*.*$"                      # anything after | – —
     r"|\s+-\s+(?:shared|coworking|multispeciality|multi[- ]?speciality|best|top|no\.?\s*1)\b.*$"
     r"|\s*\(\s*(?:since|est\.?)\s*\d{4}\s*\)\s*$"       # "( SINCE 2008)" — note the space
-    r"|\s*/\s*.*(?:services|solutions).*$",          # "X / X CATERING SERVICES"
+    r"|\s*/\s*.*(?:services|solutions)\b.*$",          # "X / X CATERING SERVICES"
     re.I)
 _LOC_SUFFIX = re.compile(r"\s+(?:in|near|at)\s+[A-Z][\w\s]*$")
 _LEGAL = re.compile(r"\s+(pvt\.?\s*ltd\.?|private limited|llp|inc\.?)\s*$", re.I)

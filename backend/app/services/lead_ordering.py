@@ -128,12 +128,27 @@ def new_small_rank(lead) -> tuple[int, int]:
     return (3, rev_tie)
 
 
-def ring_category_small_key(lead, now_utc: datetime | None = None) -> tuple:
-    """Canonical ring > category > new/small sort key for Python lead lists."""
+def learned_tiebreak(lead, now_utc: datetime | None = None, channel: str | None = None) -> int:
+    """1 Dec 2026 (Hiten t368u, Daily Sales Learning Loop): bounded tie-break from
+    data/learning/next_day_adaptation.json, applied AFTER ring > category-day >
+    new/small and before distance. 0 (neutral) when the file is missing, stale,
+    corrupt or LEARNING_ADAPTATION=0. Never adds/removes a lead or touches a gate.
+    Rollback: /opt/purity-revenue-os/backups/learning-loop-20261201/rollback.sh"""
+    try:
+        from app.services import learning_adaptation as _la
+        return _la.learned_rank(lead, now_utc=now_utc, channel=channel)
+    except Exception:  # noqa: BLE001 - fail open to the pre-loop order
+        return 0
+
+
+def ring_category_small_key(lead, now_utc: datetime | None = None, channel: str | None = None) -> tuple:
+    """Canonical ring > category > new/small sort key for Python lead lists
+    (then the learned tie-break, then distance)."""
     return (
         radius_ring(lead),
         category_day_rank(lead, now_utc=now_utc),
         new_small_rank(lead),
+        learned_tiebreak(lead, now_utc=now_utc, channel=channel),
         distance_val(lead),
     )
 
@@ -161,14 +176,17 @@ def ring_category_small_order_clauses(now_utc: datetime | None = None) -> list:
         else_=6,
     )
     if day_cats:
-        day_match_case = case(
-            (or_(
-                func.lower(func.coalesce(B2BLead.searched_category, "")).in_(day_cats),
-                func.lower(func.coalesce(B2BLead.division, "")).in_(day_cats),
-                func.lower(func.coalesce(B2BLead.segment, "")).in_(day_cats),
-            ), 0),
-            else_=1,
-        )
+        # 2 Dec 2026 (Hiten t372u, funnel fix 3): same precedence as
+        # festive_priority.category_key / cold_retry_policy.category_call_day
+        # (first non-blank, non-"unknown" of searched_category > division >
+        # segment), so a row re-classified out of a day (e.g. a battery shop with
+        # a stale segment=horeca) no longer sorts as today's category in email.
+        def _norm(col):
+            low = func.lower(func.trim(func.coalesce(col, "")))
+            return func.nullif(func.nullif(low, ""), "unknown")
+        _key = func.coalesce(_norm(B2BLead.searched_category), _norm(B2BLead.division),
+                             _norm(B2BLead.segment), "")
+        day_match_case = case((_key.in_(day_cats), 0), else_=1)
     else:
         day_match_case = case((B2BLead.id.isnot(None), 1), else_=1)
 
@@ -208,11 +226,24 @@ def ring_category_small_order_clauses(now_utc: datetime | None = None) -> list:
         else_=3,
     )
 
-    return [
+    clauses = [
         ring_case.asc(),
         day_match_case.asc(),
         PRIORITY_SEGMENT_CASE.asc(),
         new_small_case.asc(),
+    ]
+    # 1 Dec 2026 (Hiten t368u): learned tie-break (buyer type / city / lead source
+    # weights from next_day_adaptation.json) AFTER Hiten's priority keys. Omitted
+    # entirely when neutral, so the ORDER BY is byte-identical to before.
+    try:
+        from app.services import learning_adaptation as _la
+        _learned = _la.sql_learned_rank_clause(now_utc=now_utc)
+    except Exception:  # noqa: BLE001
+        _learned = None
+    if _learned is not None:
+        clauses.append(_learned)
+    clauses += [
         B2BLead.maps_reviews_count.asc().nullslast(),
         B2BLead.distance_from_origin.asc().nullslast(),
     ]
+    return clauses

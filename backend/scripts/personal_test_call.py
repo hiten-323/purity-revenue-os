@@ -67,7 +67,7 @@ def main() -> int:
         id = "personal-test"
         phone = "+91" + tail
         company = "PERSONAL TEST — DO NOT USE FOR BUSINESS"
-        contact_name = "Hiten"
+        contact_name = ""
         city = ""
         segment = "cafe"
         callback_retry_count = 1
@@ -101,6 +101,17 @@ def main() -> int:
     # gender of that fallback must match the female Sarvam speakers.
     lead = _Lead()
     ts = int(_time.time())
+    # 15 Nov 2026 (Hiten, 20:36 IST: "allow 3323 for founder test calls only"):
+    # the sidecar call guard lifts the DND/blocklist block for this number only
+    # when this signed founder-test marker is present (see call_guard.js
+    # isAuthorizedFounderTest). The tool secret is shared with the sidecar.
+    import hmac as _hmac, hashlib as _hashlib
+    lead_ref = f"personal-test-{ts}"
+    secret = nv._secret()
+    if not secret:
+        print("REFUSED: NURAVEDA_TOOL_SECRET is not set; the founder-test marker cannot be signed")
+        return 2
+    sig = _hmac.new(secret.encode(), f"founder-test|{tail}|{lead_ref}".encode(), _hashlib.sha256).hexdigest()
     result = nv.place_call(
         lead.phone,
         idempotency_key=f"purity-test-{tail}-{ts}",
@@ -111,6 +122,9 @@ def main() -> int:
             "contact": lead.contact_name,
             "test_call": True,
             "is_personal_test": True,
+            "founder_test": True,
+            "lead_id": lead_ref,
+            "founder_test_sig": sig,
         },
         dry_run=False,
         scheduled_at=datetime.utcnow(),

@@ -291,7 +291,7 @@ def find_best_opportunities(
         ev_summary = {
             "emails_sent": 1 if "EMAIL_SENT" in events else 0,
             "opened": lead.email_opens or 0,
-            "replied": True if ("REPLIED" in events or lead.email_opens > 1) else False,
+            "replied": True if ("REPLIED" in events or (lead.email_opens or 0) > 1) else False,
             "sample_sent": True if "SAMPLE_DISPATCHED" in events else False,
             "proposal_sent": True if "PROPOSAL_SENT" in events else False
         }

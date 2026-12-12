@@ -21,7 +21,10 @@ def test_cap_blocks_within_hour(monkeypatch):
     assert not ok and "cap" in why
 
 
-def test_call_gap_random_3_to_8_min():
+def test_call_gap_random_3_to_8_min(monkeypatch):
+    # 1 Dec 2026: isolate from the live .env (AI_CALL_GAP_MAX_SECONDS=720, FIXES_20261127_VRINI.md); this checks the code defaults
+    monkeypatch.delenv("AI_CALL_GAP_MIN_SECONDS", raising=False)
+    monkeypatch.delenv("AI_CALL_GAP_MAX_SECONDS", raising=False)
     for _ in range(50):
         assert 180 <= hp.call_tick_seconds(120) <= 480
     hp.record_dial_attempt(True, now=0.0)

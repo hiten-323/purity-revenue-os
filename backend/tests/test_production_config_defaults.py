@@ -36,14 +36,19 @@ def test_env_example_keeps_outreach_and_calling_off():
     assert "AUTO_AI_CALLING_LIMIT" not in text
 
 
+def _off(block, flag):
+    return f'{flag}: "0"' in block or f'{flag}: ENV.{flag} || "0"' in block
+
+
 def test_ecosystem_arms_only_the_single_worker():
     text = _read("ecosystem.config.js")
     api = text[text.index('name: "purity-api"'):text.index('name: "purity-worker"')]
     worker = text[text.index('name: "purity-worker"'):text.index('name: "purity-beans"')]
     for block in (api, worker):
-        assert 'SMART_OUTREACH_ENABLED: "0"' in block
-        assert 'AISENSY_ENABLED: "0"' in block
-    assert 'AUTO_OUTREACH_ENABLED: "0"' in api
+        # 1 Dec 2026: c7418d0 (13 Nov) wired these flags to ENV with a "0" default; still off unless .env arms them
+        assert _off(block, "SMART_OUTREACH_ENABLED")
+        assert _off(block, "AISENSY_ENABLED")
+    assert _off(api, "AUTO_OUTREACH_ENABLED")
     assert 'AUTO_OUTREACH_ENABLED: ENV.AUTO_OUTREACH_ENABLED || "0"' in worker
     # Only the worker may call. The API must explicitly keep both the
     # calling capability and scheduler off, even when .env arms the worker.

@@ -13,6 +13,7 @@ conflicts:
 from __future__ import annotations
 
 import logging
+import json
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
@@ -94,7 +95,10 @@ def is_cross_channel_suppressed(
     if chan in ("email", "mail") and (getattr(lead, "email_opt_out", False) or consent == "OPT_OUT"):
         return True, f"CONSENT_OPT_OUT: email opt-out for lead"
 
-    # 2. Paid Conversion Protection (Do not run cold acquisition on converted customers)
+    # 2. Purchase-state protection. An unpaid order is not a conversion,
+    # but acquisition must pause while payment is pending.
+    if status == "ORDER_CREATED":
+        return True, "ACQUISITION_STOPPED: Shopify order exists and is awaiting payment"
     if status == "PAID_CONVERSION":
         return True, "ACQUISITION_STOPPED: Lead has already converted to a paid customer"
 
@@ -142,7 +146,170 @@ def is_cross_channel_suppressed(
     return False, "allowed"
 
 
-def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int:
+
+def _shopify_order_event_exists(db, lead_id: int, event_type: str, order_id: str) -> bool:
+    """Idempotency check by exact Shopify order ID within a lead/event type."""
+    from app.models.models import WorkflowEvent
+    rows = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead_id,
+        WorkflowEvent.event_type == event_type,
+    ).all()
+    target = str(order_id or "")
+    for row in rows:
+        payload = row.payload or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                payload = {}
+        if isinstance(payload, dict) and str(payload.get("order_id") or "") == target:
+            return True
+    return False
+
+
+def _cancel_pending_acquisition(db, lead_id: int, reason: str) -> dict:
+    """Cancel unsent acquisition touches while preserving transactional order messages."""
+    from app.models.models import EmailDraft, OutreachReminder, OutboundWhatsApp
+    open_draft_statuses = [
+        "DRAFT", "PENDING", "EDITED", "QUEUED",
+        "FOUNDER_APPROVED", "APPROVED", "AUTO_APPROVED",
+        "BLOCKED_NO_EMAIL", "BLOCKED_LOW_TRUST", "BLOCKED_LOW_CONFIDENCE",
+        "BLOCKED_SUPPRESSED", "BLOCKED_AUTO_APPROVAL", "BLOCKED_NOT_SENDABLE",
+    ]
+    drafts = db.query(EmailDraft).filter(
+        EmailDraft.lead_id == lead_id,
+        EmailDraft.status.in_(open_draft_statuses),
+        EmailDraft.sent_at.is_(None),
+    ).all()
+    for draft in drafts:
+        draft.status = "CANCELLED_PURCHASE_COMPLETED"
+
+    wa_rows = db.query(OutboundWhatsApp).filter(
+        OutboundWhatsApp.lead_id == lead_id,
+        OutboundWhatsApp.status.in_([
+            "DRAFT", "APPROVED", "QUEUED", "SENDING", "QUEUED_TO_KLAVIYO",
+        ]),
+        OutboundWhatsApp.sent_at.is_(None),
+    ).all()
+    for row in wa_rows:
+        row.status = "CANCELLED_PURCHASE_COMPLETED"
+
+    reminders = db.query(OutreachReminder).filter(
+        OutreachReminder.lead_id == lead_id,
+        OutreachReminder.status.in_(["SCHEDULED", "PENDING", "DUE"]),
+    ).all()
+    now = datetime.utcnow()
+    for reminder in reminders:
+        reminder.status = "CANCELLED"
+        reminder.reason = ((reminder.reason or "") + f" | {reason}").strip(" |")
+        reminder.done_at = now
+
+    from app.services.callback_scheduler import cancel_callbacks_for_lead
+    callbacks = cancel_callbacks_for_lead(db, lead_id, reason=reason)
+    return {
+        "email": len(drafts),
+        "whatsapp": len(wa_rows),
+        "reminders": len(reminders),
+        "callbacks": callbacks,
+        "now": now,
+    }
+
+
+def handle_order_created_event(
+    lead_id: int, order_id: str, amount: float, financial_status: str, db
+) -> int:
+    """Pause acquisition after an order is created, without mislabelling it as paid."""
+    if db is None or not lead_id:
+        return 0
+    from app.models.models import B2BLead, WorkflowEvent
+    lead = db.query(B2BLead).filter(B2BLead.id == lead_id).first()
+    if not lead:
+        return 0
+    if (getattr(lead, "status", "") or "").upper() == "PAID_CONVERSION":
+        return 0
+    if _shopify_order_event_exists(db, lead_id, "ORDER_CREATED_PENDING_PAYMENT", order_id):
+        return 0
+
+    cancelled = _cancel_pending_acquisition(db, lead_id, "ORDER_CREATED_PENDING_PAYMENT")
+    previous_status = (getattr(lead, "status", "") or "").upper()
+    lead.status = "ORDER_CREATED"
+    if hasattr(lead, "outreach_stage"):
+        lead.outreach_stage = "ORDER_CREATED"
+    lead.ai_retry_after = None
+    now = cancelled["now"]
+    db.add(WorkflowEvent(
+        lead_id=lead_id,
+        event_type="ORDER_CREATED_PENDING_PAYMENT",
+        actor="SYSTEM",
+        channel="shopify",
+        payload={
+            "order_id": str(order_id),
+            "amount_inr": float(amount or 0),
+            "financial_status": str(financial_status or "unknown").lower(),
+            "previous_status": previous_status,
+            "cancelled_email_drafts": cancelled["email"],
+            "cancelled_whatsapp_drafts": cancelled["whatsapp"],
+            "cancelled_reminders": cancelled["reminders"],
+            "cancelled_callbacks": cancelled["callbacks"],
+            "payment_verified": False,
+        },
+        occurred_at=now,
+    ))
+    try:
+        db.commit()
+        log.info("Lead %s has pending Shopify order %s; paused acquisition without recording a paid conversion", lead_id, order_id)
+        return cancelled["email"] + cancelled["whatsapp"]
+    except Exception as exc:
+        db.rollback()
+        log.error("Failed to record pending Shopify order for lead %s: %s", lead_id, exc)
+        return 0
+
+
+def handle_order_cancelled_event(
+    lead_id: int, order_id: str, amount: float, financial_status: str, db
+) -> int:
+    """Re-open a pending-order lead for qualification if the unpaid order is cancelled."""
+    if db is None or not lead_id:
+        return 0
+    from app.models.models import B2BLead, WorkflowEvent
+    lead = db.query(B2BLead).filter(B2BLead.id == lead_id).first()
+    if not lead or (getattr(lead, "status", "") or "").upper() != "ORDER_CREATED":
+        return 0
+    if _shopify_order_event_exists(db, lead_id, "ORDER_CANCELLED", order_id):
+        return 0
+
+    previous_status = (getattr(lead, "status", "") or "").upper()
+    lead.status = "QUALIFIED"
+    if hasattr(lead, "outreach_stage"):
+        lead.outreach_stage = "QUALIFIED"
+    lead.ai_retry_after = None
+    now = datetime.utcnow()
+    db.add(WorkflowEvent(
+        lead_id=lead_id,
+        event_type="ORDER_CANCELLED",
+        actor="SYSTEM",
+        channel="shopify",
+        payload={
+            "order_id": str(order_id),
+            "amount_inr": float(amount or 0),
+            "financial_status": str(financial_status or "unknown").lower(),
+            "previous_status": previous_status,
+            "reopened_for_sales_followup": True,
+            "payment_verified": False,
+        },
+        occurred_at=now,
+    ))
+    try:
+        db.commit()
+        log.info("Pending order %s cancelled; lead %s returned to QUALIFIED for follow-up", order_id, lead_id)
+        return 1
+    except Exception as exc:
+        db.rollback()
+        log.error("Failed to record cancelled Shopify order for lead %s: %s", lead_id, exc)
+        return 0
+
+
+def handle_purchase_event(lead_id: int, order_id: str, amount: float, db, *, source: str = "verified_payment", financial_status: str = "paid", currency: str = "INR") -> int:
     """Stop acquisition follow-up after a confirmed purchase.
 
     Fetch unsent drafts before changing the lead to PAID_CONVERSION. Some
@@ -157,6 +324,8 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
     )
     lead = db.query(B2BLead).filter(B2BLead.id == lead_id).first()
     if not lead:
+        return 0
+    if _shopify_order_event_exists(db, lead_id, "PURCHASE_COMPLETED", order_id):
         return 0
 
     open_draft_statuses = [
@@ -183,7 +352,7 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
     # transactional order notifications. Cancel only messages not yet sent.
     wa_rows = db.query(OutboundWhatsApp).filter(
         OutboundWhatsApp.lead_id == lead_id,
-        OutboundWhatsApp.status.in_(["DRAFT", "APPROVED", "QUEUED", "SENDING"]),
+        OutboundWhatsApp.status.in_(["DRAFT", "APPROVED", "QUEUED", "SENDING", "QUEUED_TO_KLAVIYO"]),
         OutboundWhatsApp.sent_at.is_(None),
     ).all()
     cancelled_wa_count = len(wa_rows)
@@ -205,7 +374,29 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
     callback_count = cancel_callbacks_for_lead(db, lead_id, reason="PURCHASE_COMPLETED")
 
     lead.status = "PAID_CONVERSION"
+    if hasattr(lead, "outreach_stage"):
+        lead.outreach_stage = "PAID_CONVERSION"
     lead.ai_retry_after = None
+
+    # Shopify HMAC-verified paid orders enter the same B2B collection ledger
+    # used by the daily conversion KPI. Pending/unpaid orders never reach here.
+    if source == "shopify_paid_webhook" and float(amount or 0) > 0:
+        from app.models.models import B2BPayment
+        payment_reference = f"SHOPIFY:{order_id}"
+        existing_payment = db.query(B2BPayment).filter(
+            B2BPayment.payment_reference == payment_reference
+        ).first()
+        if existing_payment is None:
+            db.add(B2BPayment(
+                lead_id=lead_id,
+                payment_reference=payment_reference,
+                amount_inr=float(amount),
+                currency=str(currency or "INR").upper(),
+                status="SHOPIFY_VERIFIED",
+                recorded_by="SHOPIFY_WEBHOOK",
+                recorded_at=now,
+                evidence_note=f"Shopify HMAC-verified paid order; order_id={order_id}",
+            ))
 
     db.add(WorkflowEvent(
         lead_id=lead_id,
@@ -215,6 +406,9 @@ def handle_purchase_event(lead_id: int, order_id: str, amount: float, db) -> int
         payload={
             "order_id": order_id,
             "amount_inr": amount,
+            "financial_status": str(financial_status or "paid").lower(),
+            "payment_verified": True,
+            "source": source,
             "cancelled_email_drafts": cancelled_email_count,
             "cancelled_whatsapp_drafts": cancelled_wa_count,
             "cancelled_drafts": cancelled_email_count + cancelled_wa_count,
