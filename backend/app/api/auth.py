@@ -42,3 +42,32 @@ def is_protected_webhook_path(path: str) -> bool:
         or path == "/api/v1/whatsapp/webhook"
         or path == "/api/v1/b2b/vapi-webhook"
     )
+
+
+def require_recording_agent_token(request: Request) -> None:
+    """Read-only credential for Gemini and other recording agents.
+
+    Prefer a dedicated RECORDING_AGENT_API_TOKEN. Fall back to the existing
+    OUTREACH_STATUS_API_TOKEN for backward-compatible setup. Deliberately
+    does not accept API_ADMIN_SECRET.
+    """
+    secret = (
+        os.getenv("RECORDING_AGENT_API_TOKEN")
+        or os.getenv("OUTREACH_STATUS_API_TOKEN")
+        or ""
+    ).strip()
+    if not secret:
+        raise HTTPException(
+            status_code=503,
+            detail="recording agent API disabled: configure RECORDING_AGENT_API_TOKEN",
+        )
+    provided = (
+        request.headers.get("x-recording-agent-token")
+        or request.headers.get("authorization", "")
+    ).strip()
+    if provided.lower().startswith("bearer "):
+        provided = provided[7:].strip()
+    if not provided:
+        raise HTTPException(status_code=401, detail="missing recording agent token")
+    if not hmac.compare_digest(provided, secret):
+        raise HTTPException(status_code=403, detail="invalid recording agent token")

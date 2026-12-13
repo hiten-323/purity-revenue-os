@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.api.endpoints import router as api_router
 from app.api.founder_router import router as founder_router
+from app.api.recording_agent_router import router as recording_agent_router
 from app.api.whatsapp_gateway import router as whatsapp_gateway_router
 from app.api.marketplace_router import router as marketplace_router
 from app.api.outreach_status_router import router as outreach_status_router
@@ -434,6 +435,7 @@ app.add_middleware(
 
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(founder_router, prefix="/api/v1")
+app.include_router(recording_agent_router, prefix="/api/v1")
 app.include_router(whatsapp_gateway_router, prefix="/api/v1")
 app.include_router(marketplace_router, prefix="/api/v1")
 app.include_router(outreach_status_router, prefix="/api/v1")
