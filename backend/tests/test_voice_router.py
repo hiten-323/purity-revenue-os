@@ -21,6 +21,7 @@ def _arm_calling(monkeypatch):
     path must arm it. Tests that assert the default-off behaviour delenv."""
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
     monkeypatch.delenv("AI_CALLING_KILL_SWITCH", raising=False)
+    monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
 
 
 
@@ -33,6 +34,10 @@ class Lead:
         self.city = kw.get("city", "Ludhiana")
         self.segment = kw.get("segment", "horeca")
         self.consent_status = kw.get("consent_status", "UNKNOWN")
+        self.consent_phone = kw.get("consent_phone")
+        self.whatsapp_number = kw.get("whatsapp_number")
+        self.evidence_sha256 = kw.get("evidence_sha256")
+        self.status = kw.get("status", "DISCOVERED")
         self.do_not_call = kw.get("do_not_call", False)
 
 
@@ -71,10 +76,20 @@ def test_the_dial_reaches_the_adapter(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     calls = []
-    monkeypatch.setattr(nvm, "_request",
-                        lambda m, p, payload=None: (calls.append(payload), (200, {"id": "n1"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, {"ok": True, "dispatch_mode": "live", "live": True,
+                         "dispatch_pause": {"paused": False}}
+        calls.append(payload)
+        return 200, {"id": "n1"}
+    monkeypatch.setattr(nvm, "_request", fake_request)
 
-    result = vr.place_call(Lead())
+    monkeypatch.setattr("app.services.gate1_holds.provider_subscription_allows",
+                        lambda phone: (True, "SUBSCRIBED"))
+    monkeypatch.setattr("app.services.outbound_cohort.call_refusal", lambda lead, db=None: None)
+    result = vr.place_call(Lead(
+        consent_status="EXPLICIT", consent_phone="+91-98765-43210",
+        evidence_sha256="ab" * 32))
     assert result.placed is True
     assert result.provider_call_id == "n1"
     assert calls, "nuraveda adapter was not reached"
@@ -93,10 +108,19 @@ def test_router_passes_the_key_through(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     seen = []
-    monkeypatch.setattr(nvm, "_request",
-                        lambda m, p, payload=None: (seen.append(payload), (200, {"id": "a"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, {"ok": True, "dispatch_mode": "live", "live": True,
+                         "dispatch_pause": {"paused": False}}
+        seen.append(payload)
+        return 200, {"id": "a"}
+    monkeypatch.setattr(nvm, "_request", fake_request)
 
-    lead = Lead(id=42)
+    monkeypatch.setattr("app.services.gate1_holds.provider_subscription_allows",
+                        lambda phone: (True, "SUBSCRIBED"))
+    monkeypatch.setattr("app.services.outbound_cohort.call_refusal", lambda lead, db=None: None)
+    lead = Lead(id=42, consent_status="EXPLICIT", consent_phone="+91-98765-43210",
+                evidence_sha256="ab" * 32)
     vr.place_call(lead)
     assert seen[0]["idempotencyKey"] == vr.idempotency_key(lead)
 

@@ -1,11 +1,10 @@
-"""Fleet-wide AI-call volume caps (advisory to the scheduler; only ever REDUCE
-volume).
+"""Fleet-wide AI-call volume caps. The ceilings live in outbound_limits.
 
-AI_CALL_CYCLE_MAX_DIALS  max dials one worker cycle may place (default 5).
-AI_CALL_MAX_INFLIGHT     max calls outstanding at once (default 2). A lead
-                         counts as in flight while call_status=CALLING and
-                         its last dial is newer than AI_CALL_INFLIGHT_WINDOW_MIN
-                         (default 15; older CALLING rows are the reconciler's).
+The environment can lower a ceiling. It cannot raise the live values of
+1 dial per cycle and 1 call in flight. A lead counts as in flight while
+call_status=CALLING and its last dial is newer than
+AI_CALL_INFLIGHT_WINDOW_MIN (default 15; older CALLING rows are the
+reconciler's).
 """
 from __future__ import annotations
 
@@ -21,11 +20,13 @@ def _int_env(name: str, default: int, lo: int = 0) -> int:
 
 
 def cycle_max_dials() -> int:
-    return _int_env("AI_CALL_CYCLE_MAX_DIALS", 5)
+    from app.services.outbound_limits import effective
+    return effective("AI_CALL_CYCLE_MAX_DIALS")
 
 
 def max_inflight() -> int:
-    return _int_env("AI_CALL_MAX_INFLIGHT", 2)
+    from app.services.outbound_limits import effective
+    return effective("AI_CALL_MAX_INFLIGHT")
 
 
 def inflight_window_minutes() -> int:

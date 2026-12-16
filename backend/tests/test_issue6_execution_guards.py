@@ -5,7 +5,6 @@ from fastapi import HTTPException
 
 
 def _email_sender(monkeypatch):
-    monkeypatch.setenv("OUTREACH_BUSINESS_HOURS", "0")
     from app.services import email_sender
 
     monkeypatch.setattr(email_sender, "SENDER_PASSWORD", "test-only")
@@ -119,6 +118,7 @@ def test_trust_verification_failure_returns_before_smtp(monkeypatch):
     monkeypatch.setattr(
         "app.services.trust_promoter.may_send", lambda _lead: (True, "allowed")
     )
+    monkeypatch.setattr("app.services.gate1_holds.evidence_refusal", lambda *a, **k: None)
     monkeypatch.setattr(
         "app.services.email_verifier.verify_email",
         lambda *_args: (_ for _ in ()).throw(RuntimeError("verifier unavailable")),
@@ -213,6 +213,7 @@ def test_account_governance_lookup_failure_returns_before_smtp(monkeypatch):
     monkeypatch.setattr(
         "app.services.trust_promoter.may_send", lambda _lead: (True, "allowed")
     )
+    monkeypatch.setattr("app.services.gate1_holds.evidence_refusal", lambda *a, **k: None)
     monkeypatch.setattr(
         "app.services.email_verifier.verify_email",
         lambda *_args: {"status": "VALID", "mx_valid": True},

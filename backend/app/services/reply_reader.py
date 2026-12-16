@@ -153,7 +153,7 @@ def classify(text: str) -> dict:
 # ── Drafting the answer to what they actually said ───────────────────────────
 
 _OPENERS = {
-    "SAMPLE":     "Thank you for coming back to me — I will get a sample out to you.",
+    "SAMPLE":     "Thank you for coming back to me.",
     "PRICING":    "Thank you for coming back to me. Pricing below.",
     "CATALOGUE":  "Thank you for coming back to me — our range is below.",
     "MEETING":    "Thank you for coming back to me. Happy to meet.",
@@ -170,17 +170,25 @@ def draft_reply(lead, reply_text: str, classification: dict,
     Compose the answer to THIS reply. Prepared, never sent — it waits for
     founder approval like every other outbound.
     """
-    from app.services.outreach_engine import pitch_for, SKUS, UnmappedCategory
+    from app.services.outreach_engine import pitch_for, SKUS, PITCHES, UnmappedCategory
 
     mem = memory or {}
     intent = classification.get("intent", "UNCLEAR")
     dm = (mem.get("decision_maker") or "").strip()
     greet = f"Dear {dm}," if dm else "Dear Sir/Madam,"
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import outreach_greeting
+    from app.services.lead_quality import display_name as _dn
+    greet = outreach_greeting(getattr(lead, "email", "") or "", _dn(getattr(lead, "company", "") or ""), greet)
 
     try:
         p = pitch_for(getattr(lead, "division", "") or "")
     except UnmappedCategory:
-        p = None
+        # 14 Nov 2026: an unmapped division left p=None, so a pricing reply
+        # rendered "Pricing below." followed by nothing. A cold lead who has
+        # just asked for rates is the worst possible place for an empty answer.
+        # Fall back to the trade pitch rather than inventing or omitting numbers.
+        p = PITCHES.get("distributor") or PITCHES.get("wholesaler")
 
     lines = [greet, "", _OPENERS.get(intent, "Thank you for coming back to me."), ""]
 
@@ -191,21 +199,27 @@ def draft_reply(lead, reply_text: str, classification: dict,
     if quoted and intent not in ("NOT_INTERESTED", "AUTO_REPLY"):
         lines += [f"You mentioned: \"{quoted[:160]}\"", ""]
 
-    from app.services.b2b_terms import DOMESTIC_B2B_TERMS, buyer_product_facts
     if intent == "PRICING" and p:
-        lines.append(DOMESTIC_B2B_TERMS + ".")
-        lines.append(buyer_product_facts())
-        lines.append("The blends most relevant to you:")
+        lines.append("Our published MRPs, the same across every channel:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
+        lines += ["", "On trade that is 25% trade + 5% cash discount on retail jars and jar packs, no commission. "
+                      "Pure coffee starts at approx Rs 3 a cup.",
+                  "", "Tell me the volumes you would take monthly and I will put "
+                      "the exact buying price on paper."]
+        import os as _os
+        _cat = (_os.getenv("PURITY_BEANS_CATALOGUE_URL")
+                or _os.getenv("CATALOGUE_URL") or "").strip()
+        if _cat:
+            lines += ["", f"Catalogue, with pack sizes and jar details: {_cat}"]
     elif intent == "CATALOGUE" and p:
         lines.append("The blends most relevant to you:")
         for k in p.skus:
             lines.append(f"• {SKUS[k].line(p.pack)}")
-        lines += ["", DOMESTIC_B2B_TERMS + ".", buyer_product_facts()]
+        lines += ["", "Purica, Purista, Bold and Prima are pure coffee with no chicory. Every pack is in a food-grade "
+                      "glass jar with a two-year shelf life."]
     elif intent == "SAMPLE":
-        lines += ["Could you confirm the delivery address and a contact number, "
-                  "and I will send it this week?", ""]
+        lines += ["I am happy to share our catalogue and rates.", ""]   # 28 Nov: never say "sample" back
         if p:
             lines.append("I would suggest starting with "
                          + " and ".join(SKUS[k].name for k in p.skus[:2]) + ".")
@@ -215,9 +229,9 @@ def draft_reply(lead, reply_text: str, classification: dict,
                      else "What day and time would suit you?")
     elif intent == "EXISTING_SUPPLIER":
         sup = mem.get("current_supplier") or "your current supplier"
-        from app.services.b2b_terms import DOMESTIC_B2B_TERMS as _terms
         lines += [f"I am not asking you to move away from {sup}. If it is useful, "
-                  f"I can share our terms: {_terms}.", ""]
+                  f"I can send our catalogue and rates so you can compare on quality and on price, "
+                  f"and you decide from there.", ""]
     elif intent == "LATER":
         when = mem.get("next_followup_date") or "then"
         lines += [f"I will come back to you around {when}. If anything changes "
@@ -240,12 +254,16 @@ def draft_reply(lead, reply_text: str, classification: dict,
 
     subject_map = {
         "PRICING": "Pricing — Purity Beans", "CATALOGUE": "Our range — Purity Beans",
-        "SAMPLE": "Sample — Purity Beans", "MEETING": "Meeting — Purity Beans",
+        "SAMPLE": "Our range — Purity Beans", "MEETING": "Meeting — Purity Beans",
         "ORDER": "Your order — Purity Beans",
         "NOT_INTERESTED": "Noted, with thanks",
     }
     return {
-        "subject": f"Re: {subject_map.get(intent, 'Purity Beans')} — {lead.company}",
+        "subject": (
+            f"Re: {subject_map.get(intent, 'Purity Beans')} — {lead.company}"
+            if (getattr(lead, "company", "") or "").strip()
+            else f"Re: {subject_map.get(intent, 'Purity Beans')}"
+        ),
         "body": "\n".join(lines),
         "intent": intent,
         "why_this_draft": (f"{classification.get('label')} — triggered by "

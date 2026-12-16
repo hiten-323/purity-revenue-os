@@ -107,6 +107,23 @@ def check(db, lead_id: int, *, to_email: str | None = None,
     """(may_send, why). Raises only on DB failure; callers fail closed."""
     if lead_id in hold_ids():
         return False, "HELD: lead is on EMAIL_HOLD_LEAD_IDS (operator hold)"
+    # 7 Oct 2026: DISQUALIFIED (not a fit) / CLOSED_LOST / DO_NOT_CONTACT leads get no email.
+    try:
+        from app.models.models import B2BLead as _L
+        _st = (db.query(_L.status).filter(_L.id == lead_id).scalar() or "").upper()
+    except Exception as _exc:
+        return False, f"HELD: lead status unavailable ({_exc.__class__.__name__})"
+    if _st in ("DISQUALIFIED", "CLOSED_LOST", "DO_NOT_CONTACT"):
+        return False, f"BLOCKED: lead status {_st} (not a fit / closed)"
+    # Founder rule 2026-10-07: one outreach sequence per shared/chain address,
+    # ever (representative lead only). Fails closed.
+    try:
+        from app.services.shared_address_rule import check as _shared_check
+        _sok, _swhy = _shared_check(db, lead_id, to_email)
+    except Exception as _exc:
+        return False, f"HELD: shared-address rule unavailable ({_exc.__class__.__name__})"
+    if not _sok:
+        return False, _swhy
     gap = min_gap_hours()
     if gap <= 0:
         return True, "repeat guard disabled (EMAIL_LEAD_MIN_GAP_HOURS=0)"
@@ -114,6 +131,15 @@ def check(db, lead_id: int, *, to_email: str | None = None,
                         to_email=to_email)
     if last is None:
         return True, "no prior email"
+    # Week 1 Email Send Limit: cap at 20 emails per lead to prevent zero-reply burnout
+    from app.models.models import WorkflowEvent
+    send_count = db.query(WorkflowEvent).filter(
+        WorkflowEvent.lead_id == lead_id,
+        WorkflowEvent.event_type == "EMAIL_SENT"
+    ).count()
+    if send_count >= 20:
+        return False, f"HELD: email send limit reached ({send_count}/20 sent); cool-down period active"
+
     now = now or datetime.utcnow()
     age_h = (now - last).total_seconds() / 3600.0
     if age_h >= gap:

@@ -190,12 +190,12 @@ def _question_for(intent: str | None, objection: str | None) -> str:
     if objection:
         return f"Previous similar conversations most often raised {objection.lower()} — acknowledge it without inventing terms and offer founder follow-up."
     return {
-        "SAMPLE_REQUESTED": "Do not offer a sample unless they already asked. Share the rate card and domestic terms.",
+        "SAMPLE_REQUESTED": "Would a small sample be useful for you to evaluate first?",
         "CATALOGUE_REQUESTED": "Would you like the range and pack sizes by email?",
         "PRICING_REQUESTED": "If commercial details matter, I can have the founder share the current terms.",
         "MEETING_REQUESTED": "Would a short conversation with the founder be useful?",
         "CALLBACK": "What would be a convenient time for the founder to follow up?",
-        "INTERESTED": "Would you like the range and the domestic trade terms?",
+        "INTERESTED": "Would you like the range and pack sizes?",
     }.get(intent or "", "Would you be open to hearing how Purity Beans could fit your coffee requirement?")
 
 
@@ -257,7 +257,20 @@ def build_learning_context(db: Session, lead: B2BLead, profile=None) -> dict[str
         summary_parts.append(f"learned CTA from {evidence_count} comparable outcomes: {learned_intent}")
     summary = "; ".join(summary_parts) if summary_parts else "no comparable evidence yet — use the baseline message"
 
+    # 1 Dec 2026 (Hiten t368u): next-day email angle advice from the Daily Sales
+    # Learning Loop. Advisory angle keys only - no wording is generated and the
+    # final copy still passes wording_gate + copy_lint + the approval queue.
+    try:
+        from app.services import learning_adaptation as _la
+        angle_advice = _la.email_angle_advice(
+            getattr(lead, "searched_category", None) or getattr(lead, "division", None) or category)
+    except Exception:  # noqa: BLE001
+        angle_advice = {"prefer_angles": [], "deprioritize_angles": [], "segment_prefer": [], "source": "neutral"}
+    if angle_advice.get("prefer_angles") or angle_advice.get("segment_prefer"):
+        summary = f"{summary}; next-day angle advice: prefer {(angle_advice.get('segment_prefer') or angle_advice.get('prefer_angles'))[:3]}"
+
     return {
+        "angle_advice": angle_advice,
         "category": category,
         "comparable_leads": len(peers),
         "email": email,

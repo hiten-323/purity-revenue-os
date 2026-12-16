@@ -33,6 +33,62 @@ NEVER_RANG_RETRY_HOURS_ENV = "NEVER_RANG_RETRY_HOURS"
 _DEFAULT_RETRY_HOURS = 20.0
 # Same set the status endpoint treats as an open dial.
 _OUTSTANDING = frozenset({"CALLING", "UNKNOWN_NO_RESULT"})
+SIP_INVALID = "SIP_INVALID"
+SIP_400_STRIKE_GAP = timedelta(hours=24)
+
+
+_RANG_SIP = (180, 183, 486, 480, 487, 408, 600, 603)
+_RANG_OUTCOMES = ("BUSY", "VOICEMAIL", "CALLEE_HUNGUP", "INCOMPLETE", "NOT_INTERESTED",
+                  "CALLBACK_REQUESTED", "INTERESTED", "WRONG_PERSON", "SAMPLE_REQUESTED",
+                  "CATALOGUE_REQUESTED", "WHATSAPP_OPT_IN")
+
+
+def number_has_rung(db, lead, *, exclude_id=None) -> bool:
+    """27 Oct audit (Hiten 26 Oct rule): a number that has ever rung or been
+    answered is never quarantined as invalid, whatever a later SIP reject says
+    (a 400/503 on a number that rang before is a carrier/route blip)."""
+    try:
+        from sqlalchemy import or_
+        from app.services.call_intelligence.models import CallResult
+        q = db.query(CallResult.id).filter(
+            CallResult.lead_id == lead.id,
+            or_(CallResult.connected.is_(True),
+                CallResult.answered_at.isnot(None),
+                CallResult.sip_status_code.in_(_RANG_SIP),
+                CallResult.outcome.in_(_RANG_OUTCOMES)))
+        if exclude_id is not None:
+            q = q.filter(CallResult.id != exclude_id)
+        return q.first() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def sip_reject_is_final(db, lead, code, *, now=None, exclude_id=None) -> bool:
+    """27 Oct 20:27 IST (Hiten's rule, replaces the 26 Oct first-try 404/484
+    quarantine): a carrier number-reject (SIP 400/404/484) is final only on the
+    2nd strike - an EARLIER 400/404/484 on this lead at least 24h before now
+    (two failed calls on different days) - and never if the number has ever
+    rung or been answered."""
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        return False
+    if code not in SIP_NUMBER_REJECTED:
+        return False
+    if number_has_rung(db, lead, exclude_id=exclude_id):
+        return False
+    now = now or datetime.utcnow()
+    try:
+        from app.services.call_intelligence.models import CallResult
+        q = db.query(CallResult).filter(CallResult.lead_id == lead.id,
+                                        CallResult.sip_status_code.in_(tuple(SIP_NUMBER_REJECTED)),
+                                        CallResult.created_at <= now - SIP_400_STRIKE_GAP)
+        if exclude_id is not None:
+            q = q.filter(CallResult.id != exclude_id)
+        return q.count() >= 1
+    except Exception:  # noqa: BLE001
+        return False
+SIP_NUMBER_REJECTED = frozenset({400, 404, 484})
 
 
 def retry_hours() -> float:
@@ -62,7 +118,8 @@ def _close_history(db, lead, detail: str | None) -> int:
 
 
 def release_never_rang(db, lead, *, reason: str, meta: dict | None = None,
-                       detail: str | None = None, now: datetime | None = None) -> dict:
+                       detail: str | None = None, now: datetime | None = None,
+                       sip_status_code: int | None = None) -> dict:
     """Finalize a never-rang dial and give the attempt back. Idempotent per
     call: only an outstanding dial (call_status CALLING) is released."""
     from app.services import founder_call_pipeline as pipeline
@@ -101,11 +158,35 @@ def release_never_rang(db, lead, *, reason: str, meta: dict | None = None,
     _close_history(db, lead, detail)
     finalize_call(db, lead, fsm_key=None, termination_reason=reason, source="engine",
                   meta=meta, summary=detail or f"never rang: {reason}",
+                  sip_status_code=sip_status_code,
                   result_override={"outcome": DISPATCH_FAILED, "connected": False,
                                    "confidence": "LOW_CONFIDENCE",
                                    "termination_reason": reason},
                   now=now)
     lead.call_status = DISPATCH_FAILED
+    # 13 Oct: carrier rejected the NUMBER itself (SIP 400/404/484) - the same
+    # number will be rejected again, so stop re-dialing it every 20h. Call
+    # queue only (email unaffected). Reversible: set phone_trust back to NULL.
+    # 27 Oct 20:27 IST (Hiten): 400/404/484 all quarantine only on a 2nd
+    # strike >= 24h after an earlier reject, never if the number ever rang.
+    if (reason == "PRE_RING_FAILURE" and sip_status_code in SIP_NUMBER_REJECTED
+            and (getattr(lead, "phone_trust", None) or "") not in ("INVALID", "SHARED_QUARANTINE")
+            and sip_reject_is_final(db, lead, sip_status_code, now=now)):
+        lead.phone_trust = SIP_INVALID
+        log.warning("lead %s phone quarantined %s after SIP %s", lead.id, SIP_INVALID, sip_status_code)
+    # 14 Oct: SIP 503 that repeats on the same number (2nd time) is number-specific
+    # (leads 1025, 952 got 503 on two different days), not a carrier blip.
+    elif (reason == "PRE_RING_FAILURE" and sip_status_code == 503
+            and (getattr(lead, "phone_trust", None) or "") not in ("INVALID", "SHARED_QUARANTINE")):
+        try:
+            from app.services.call_intelligence.models import CallResult
+            prior = (db.query(CallResult).filter(CallResult.lead_id == lead.id,
+                                                CallResult.sip_status_code == 503).count())
+        except Exception:  # noqa: BLE001
+            prior = 0
+        if prior >= 1 and not number_has_rung(db, lead):
+            lead.phone_trust = SIP_INVALID
+            log.warning("lead %s phone quarantined %s after repeated SIP 503", lead.id, SIP_INVALID)
     try:
         from app.observability import decision
         decision("ai_call.attempt", "RELEASED" if released else "NOT_COUNTED",

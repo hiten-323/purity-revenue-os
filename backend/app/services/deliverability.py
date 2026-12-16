@@ -33,10 +33,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import os
 
 # Volume caps. A domain with no sending history should ramp, not blast.
-MAX_PER_DAY = 40
-MAX_PER_HOUR = 10
+MAX_PER_DAY = int(os.getenv("EMAIL_MAX_PER_DAY", "100"))
+MAX_PER_HOUR = int(os.getenv("EMAIL_MAX_PER_HOUR", "20"))
 
 # Minimum gap between two sends. 26/minute was observed; 45s spacing makes the
 # pattern look like a person working a list rather than a script.

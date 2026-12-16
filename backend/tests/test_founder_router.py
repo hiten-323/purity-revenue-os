@@ -167,7 +167,7 @@ def test_a_retried_identical_outcome_is_a_no_op_not_an_error(monkeypatch):
                .all()) == 1
 
 
-def test_a_different_outcome_after_the_call_is_already_settled_is_refused(monkeypatch):
+def test_a_different_outcome_after_the_call_is_already_settled_is_kept_not_dropped(monkeypatch):
     """Not a retry: a SECOND, DIFFERENT outcome for a lead already past its
     one allowed call. MAX_AI_COLD_CALLS_PER_LEAD is 1, so there is no
     legitimate way for a real second outcome to exist -- this must surface as
@@ -184,12 +184,12 @@ def test_a_different_outcome_after_the_call_is_already_settled_is_refused(monkey
     second = client.post("/api/v1/founder/ai-call-outcome",
                          json={"lead_id": lead.id, "outcome": "WHATSAPP_OPT_IN"},
                          headers=headers)
-    assert second.status_code == 400
-
-    # The terminal stage from the first, real outcome must not have been
-    # overwritten by the rejected second attempt.
+    # 17 Oct: never a 400 / dropped outcome. An unevidenced (no call_ref, no
+    # dial outstanding) upgrade keeps the terminal stage and creates NO consent.
+    assert second.status_code == 200
     lead = session.get(B2BLead, lead.id)
-    assert lead.call_outcome_last == "NOT_INTERESTED"
+    assert lead.outreach_stage == "AI_NOT_INTERESTED"
+    assert lead.call_outcome_last == "WHATSAPP_OPT_IN"
     assert (lead.consent_status or "UNKNOWN").upper() == "UNKNOWN"
 
 
@@ -208,7 +208,9 @@ def test_a_number_read_out_on_the_call_reaches_the_pipeline(monkeypatch):
     )
     assert resp.status_code == 200, resp.text
     lead = session.get(B2BLead, lead.id)
-    assert lead.consent_phone == "9812345678"
+    # 1 Dec 2026: a number read out on the call is stored in the dialled number's
+    # format (+91 when the dialled number is +91), see _whatsapp_number_from_call.
+    assert lead.consent_phone == "+919812345678"
 
 
 def test_what_the_call_learned_reaches_the_pipeline(monkeypatch):

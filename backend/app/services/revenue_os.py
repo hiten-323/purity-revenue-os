@@ -291,7 +291,7 @@ def find_best_opportunities(
         ev_summary = {
             "emails_sent": 1 if "EMAIL_SENT" in events else 0,
             "opened": lead.email_opens or 0,
-            "replied": True if ("REPLIED" in events or lead.email_opens > 1) else False,
+            "replied": True if ("REPLIED" in events or (lead.email_opens or 0) > 1) else False,
             "sample_sent": True if "SAMPLE_DISPATCHED" in events else False,
             "proposal_sent": True if "PROPOSAL_SENT" in events else False
         }
@@ -433,8 +433,9 @@ def get_territory_intelligence(db, state: str, city: Optional[str] = None) -> di
     total = len(leads)
     qualified = sum(1 for l in leads if l.status in ("QUALIFIED", "MEETING_BOOKED", "MEETING_COMPLETED", "SAMPLE_SENT", "PROPOSAL_SENT", "ORDER_WON", "ONBOARDED"))
     from app.services.contact_trust import sendable as _sendable, actionable as _act
-    email_ready = sum(1 for l in leads if _sendable(l)[0] and _act(l)[0])
-    phone_ready = sum(1 for l in leads if l.phone and l.phone_verified)
+    from app.services.gate1_holds import is_send_ready as _ready
+    email_ready = sum(1 for l in leads if _sendable(l)[0] and _act(l)[0] and _ready(l)[0])
+    phone_ready = sum(1 for l in leads if l.phone and l.phone_verified and _ready(l)[0])
     orders = sum(1 for l in leads if l.status in ("ORDER_WON", "ONBOARDED"))
     
     # Best/Worst category calculations
@@ -510,7 +511,7 @@ def get_competitor_intelligence(db) -> dict:
         "competitors": competitor_share[:5],
         "objections": objections,
         "top_lost_reasons": sorted(lost_reasons.items(), key=lambda x: x[1], reverse=True)[:3],
-        "top_win_reasons": [("High Margin (35%+)", 12), ("100% Coffee USP", 8)]
+        "top_win_reasons": [("High Margin (35%+)", 12), ("Pure Coffee USP", 8)]
     }
 
 def get_memory_search(db, query_text: str) -> list:

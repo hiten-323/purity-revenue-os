@@ -1,6 +1,7 @@
 from datetime import datetime
+from math import isfinite
 from sqlalchemy.orm import Session
-from app.models.models import AIAgentPerformance, AIGrowthTreasurySettings, SubscriptionProposal, LeadAttributionPath, B2BLead, Product, EmailDraft
+from app.models.models import AIAgentPerformance, AIGrowthTreasurySettings, SubscriptionProposal, LeadAttributionPath, B2BLead, Product, EmailDraft, B2BPayment
 
 AGENTS_SEED = [
     {"id": "discovery", "name": "Discovery Agent", "objective": "Find real businesses with observable coffee-buying/reselling potential.", "confidence": "HIGH"},
@@ -123,45 +124,36 @@ class AgentEconomyService:
     def get_treasury(db: Session) -> dict:
         AgentEconomyService.seed_if_empty(db)
         settings = db.query(AIGrowthTreasurySettings).first()
-        
-        # Calculate current software costs: sum of active subscription costs
-        active_cost = db.query(SubscriptionProposal).filter(SubscriptionProposal.status == "ACTIVE").all()
+        active_cost = db.query(SubscriptionProposal).filter(
+            SubscriptionProposal.status == "ACTIVE"
+        ).all()
         current_software_cost = sum(p.monthly_cost for p in active_cost)
 
-        # Check if there are won opportunities without a matching product/COGS in Product table
-        won_leads = db.query(B2BLead).filter(B2BLead.status.in_(["ORDER_WON", "PAYMENT_VERIFIED"])).all()
-        any_unknown_cogs = False
-        for l in won_leads:
-            if not l.purchase_sku:
-                any_unknown_cogs = True
-                break
-            prod = db.query(Product).filter(Product.sku == l.purchase_sku).first()
-            if not prod or prod.cost_price is None or prod.cost_price <= 0:
-                any_unknown_cogs = True
-                break
+        payments = db.query(B2BPayment).filter(
+            B2BPayment.status == "FOUNDER_VERIFIED"
+        ).all()
+        verified_revenue = sum(float(p.amount_inr or 0) for p in payments)
+        verified_accounts = len({p.lead_id for p in payments})
 
-        realised_margin_val = settings.realised_margin
-        ai_reserve_val = settings.ai_reinvestment_reserve
-
-        # If we have payments but no verified COGS, mark realised_margin/reserve as PENDING
-        if any_unknown_cogs and settings.realised_margin == 0.0 and settings.realised_revenue > 0:
-            margin_display = "PENDING"
-            reserve_display = "PENDING"
-            available_display = "PENDING"
-        else:
-            margin_display = realised_margin_val
-            reserve_display = ai_reserve_val
-            available_display = ai_reserve_val - current_software_cost
-
+        # There is not yet an invoice-line ledger tying B2B selling price,
+        # SKU quantity, landed COGS, freight and credit notes together.
+        # Product.selling_price is a channel/list price, not B2B invoice proof.
+        # Therefore margin and any reserve derived from it remain frozen.
         return {
-            "realised_revenue": settings.realised_revenue,
-            "realised_margin": margin_display,
-            "ai_reinvestment_reserve": reserve_display,
+            "realised_revenue": verified_revenue,
+            "revenue_verification_status": "VERIFIED_PAYMENT_LEDGER" if payments else "NO_VERIFIED_B2B_PAYMENT_RECORDS",
+            "verified_payment_count": len(payments),
+            "verified_b2b_accounts_count": verified_accounts,
+            "unverified_legacy_revenue": settings.realised_revenue,
+            "realised_margin": "PENDING_B2B_INVOICE_COSTING",
+            "margin_verification_status": "PENDING_INVOICE_LINE_COGS_AND_CREDIT_NOTES",
+            "ai_reinvestment_reserve": "FROZEN_UNVERIFIED_MARGIN",
+            "unverified_legacy_reserve": settings.ai_reinvestment_reserve,
             "current_software_cost": current_software_cost,
-            "available_for_reinvestment": available_display,
+            "available_for_reinvestment": 0.0,
             "reinvestment_rate": settings.reinvestment_rate,
             "reinvestment_enabled": settings.reinvestment_enabled,
-            "bootstrap_mode": settings.bootstrap_mode
+            "bootstrap_mode": settings.bootstrap_mode,
         }
 
     @staticmethod
@@ -177,7 +169,21 @@ class AgentEconomyService:
     def get_agents(db: Session) -> list:
         AgentEconomyService.seed_if_empty(db)
         agents = db.query(AIAgentPerformance).all()
-        
+        payments = db.query(B2BPayment).filter(B2BPayment.status == "FOUNDER_VERIFIED").all()
+        amounts = {p.payment_reference: float(p.amount_inr or 0) for p in payments}
+        rows = db.query(LeadAttributionPath).filter(
+            LeadAttributionPath.stage == "PAYMENT_VERIFIED",
+            LeadAttributionPath.payment_reference.isnot(None),
+        ).all()
+        by_agent = {}
+        leads_by_agent = {}
+        for row in rows:
+            amount = amounts.get(row.payment_reference)
+            if amount is None:
+                continue
+            by_agent[row.agent_id] = by_agent.get(row.agent_id, 0.0) + amount * float(row.weight or 0)
+            leads_by_agent.setdefault(row.agent_id, set()).add(row.lead_id)
+
         return [{
             "agent_id": a.agent_id,
             "agent_name": a.agent_name,
@@ -188,13 +194,16 @@ class AgentEconomyService:
             "meetings_generated": a.meetings_generated,
             "samples_generated": a.samples_generated,
             "proposals_generated": a.proposals_generated,
-            "orders_influenced": a.orders_influenced,
-            "realised_revenue": a.realised_revenue,
-            "realised_margin": a.realised_margin,
+            "orders_influenced": len(leads_by_agent.get(a.agent_id, set())),
+            "realised_revenue": round(by_agent.get(a.agent_id, 0.0), 4),
+            "legacy_unverified_revenue": a.realised_revenue,
+            "realised_margin": 0.0,
+            "realised_margin_status": "PENDING_B2B_INVOICE_COSTING",
             "founder_minutes_used": a.founder_minutes_used,
             "cost": a.cost,
-            "roi": a.realised_margin / a.cost if a.cost > 0 else 0.0,
-            "attribution_confidence": a.attribution_confidence
+            "roi": 0.0,
+            "roi_status": "PENDING_B2B_INVOICE_COSTING",
+            "attribution_confidence": a.attribution_confidence,
         } for a in agents]
 
     @staticmethod
@@ -216,48 +225,52 @@ class AgentEconomyService:
         return True
 
     @staticmethod
-    def verify_payment_and_allocate(db: Session, lead_id: int, actual_cash: float) -> dict:
+    def verify_payment_and_allocate(
+        db: Session,
+        lead_id: int,
+        actual_cash: float,
+        payment_reference: str,
+        before_status: str | None = None,
+    ) -> dict:
         AgentEconomyService.seed_if_empty(db)
-        
         lead = db.query(B2BLead).filter(B2BLead.id == lead_id).first()
         if not lead:
             return {"status": "error", "message": "Lead not found"}
+        reference = (payment_reference or "").strip().upper()
+        if len(reference) < 4:
+            return {"status": "error", "message": "A valid payment reference is required"}
+        existing = db.query(B2BPayment).filter(
+            B2BPayment.payment_reference == reference
+        ).first()
+        if existing:
+            return {"status": "error", "message": "This payment reference has already been recorded"}
 
-        # Prevent double allocation
-        existing_path = db.query(LeadAttributionPath).filter(LeadAttributionPath.lead_id == lead_id).first()
-        if existing_path:
-            return {"status": "error", "message": "Attribution has already been calculated for this deal"}
+        amount = float(actual_cash)
+        if not isfinite(amount) or amount <= 0:
+            return {"status": "error", "message": "Actual cash must be a positive finite amount"}
 
-        # COGS known verification
+        prior_payments = db.query(B2BPayment).filter(B2BPayment.lead_id == lead_id).count()
+        payment_row = B2BPayment(
+            lead_id=lead_id,
+            payment_reference=reference,
+            amount_inr=amount,
+            currency="INR",
+            status="FOUNDER_VERIFIED",
+            recorded_by="FOUNDER",
+        )
+        db.add(payment_row)
+        db.flush()
+
+        # D2C Product.selling_price and SKU-level cost are not B2B invoice
+        # economics. Do not infer margin or release reserve until invoice lines
+        # carry negotiated B2B unit price, quantity, landed COGS and adjustments.
         cogs_known = False
         margin = 0.0
-        
-        if lead.purchase_sku:
-            product = db.query(Product).filter(Product.sku == lead.purchase_sku).first()
-            if product and product.cost_price is not None and product.cost_price > 0:
-                cogs_known = True
-                if product.selling_price and product.selling_price > 0:
-                    margin_rate = (product.selling_price - product.cost_price) / product.selling_price
-                    margin = actual_cash * margin_rate
-                else:
-                    qty = lead.proposal_monthly_kg or 1.0
-                    margin = actual_cash - (product.cost_price * qty)
-
-        # Update global treasury revenue
-        settings = db.query(AIGrowthTreasurySettings).first()
-        settings.realised_revenue += actual_cash
-        
         reserve_added = 0.0
-        if cogs_known:
-            settings.realised_margin += margin
-            if settings.reinvestment_enabled:
-                reserve_added = margin * settings.reinvestment_rate
-                settings.ai_reinvestment_reserve += reserve_added
 
-        # Record actual conversion path
         path_status = {
             "discovery": True,
-            "qualification": bool(lead.score and lead.score > 0 or lead.qualification_notes),
+            "qualification": bool((lead.score and lead.score > 0) or lead.qualification_notes),
             "contact_intelligence": bool(lead.email_verified or lead.phone_verified or lead.contact_searched_at),
             "email_sales": False,
             "followup": bool(lead.email_sequence_stage and lead.email_sequence_stage > 1),
@@ -267,53 +280,59 @@ class AgentEconomyService:
             "proposal": bool(lead.proposal_suggested_price or lead.proposal_monthly_kg or lead.proposal_text),
             "closing": bool(lead.status in ("ORDER_WON", "PAYMENT_VERIFIED")),
             "reorder": bool(lead.reorder_sku),
-            "government_tender": bool((lead.division and lead.division.lower() == "govt_canteen") or (lead.industry and lead.industry.lower() == "government"))
+            "government_tender": bool((lead.division and lead.division.lower() == "govt_canteen") or (lead.industry and lead.industry.lower() == "government")),
         }
-
-        # Check if email drafts or sequence stage indicates email_sales
         draft_count = db.query(EmailDraft).filter(EmailDraft.lead_id == lead.id).count()
         if draft_count > 0 or (lead.email_sequence_stage and lead.email_sequence_stage > 0):
             path_status["email_sales"] = True
 
-        # Calculate sum of weights for active agents
-        active_weight_sum = sum(ATTRIBUTION_SPLITS[agent_id] for agent_id, active in path_status.items() if active)
-        if active_weight_sum == 0:
-            active_weight_sum = 1.0
-            path_status["discovery"] = True
+        active_weight_sum = sum(
+            ATTRIBUTION_SPLITS[agent_id]
+            for agent_id, active in path_status.items() if active
+        ) or 1.0
 
-        # Distribute splits to active agents only
         for agent_id, default_weight in ATTRIBUTION_SPLITS.items():
-            if path_status.get(agent_id, False):
-                split_weight = default_weight / active_weight_sum
-                
-                agent = db.query(AIAgentPerformance).filter(AIAgentPerformance.agent_id == agent_id).first()
-                if agent:
-                    agent.realised_revenue += (split_weight * actual_cash)
-                    if cogs_known:
-                        agent.realised_margin += (split_weight * margin)
-                    agent.orders_influenced += 1
-                    
-                    # Log path
-                    log_path = LeadAttributionPath(
-                        lead_id=lead_id,
-                        stage="PAYMENT_VERIFIED",
-                        agent_id=agent_id,
-                        weight=split_weight,
-                        occurred_at=datetime.utcnow()
-                    )
-                    db.add(log_path)
+            if not path_status.get(agent_id, False):
+                continue
+            split_weight = default_weight / active_weight_sum
+            db.add(LeadAttributionPath(
+                lead_id=lead_id,
+                stage="PAYMENT_VERIFIED",
+                agent_id=agent_id,
+                weight=split_weight,
+                occurred_at=datetime.utcnow(),
+                payment_reference=reference,
+            ))
 
+        from app.services.pipeline_tracker import track
+        track(
+            db,
+            "PAYMENT_VERIFIED",
+            lead_id=lead_id,
+            actor="FOUNDER",
+            channel="founder",
+            before_status=before_status,
+            after_status=lead.status,
+            payload={
+                "payment_id": payment_row.id,
+                "payment_reference": reference,
+                "actual_cash": amount,
+                "currency": "INR",
+                "margin_status": "PENDING_B2B_INVOICE_COSTING",
+            },
+        )
         db.commit()
-
-        # Re-evaluate proposals
         AgentEconomyService.evaluate_upgrade_proposals(db)
 
         return {
             "status": "success",
-            "realised_revenue": actual_cash,
-            "realised_margin": margin if cogs_known else "UNKNOWN",
+            "payment_id": payment_row.id,
+            "payment_reference": reference,
+            "realised_revenue": amount,
+            "realised_margin": "PENDING_B2B_INVOICE_COSTING",
             "reserve_added": reserve_added,
-            "cogs_known": cogs_known
+            "cogs_known": cogs_known,
+            "prior_payments_for_account": prior_payments,
         }
 
     @staticmethod
@@ -341,7 +360,7 @@ class AgentEconomyService:
         if not settings:
             return
 
-        reserve_balance = settings.ai_reinvestment_reserve
+        reserve_balance = settings.ai_reinvestment_reserve if settings.reinvestment_enabled else 0.0
         proposals = db.query(SubscriptionProposal).filter(SubscriptionProposal.status == "PROPOSED").all()
 
         # Dynamic pipeline bottleneck diagnostics

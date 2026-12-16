@@ -45,7 +45,7 @@ def registry(tmp_path, monkeypatch):
 def _lead(db, **kw):
     kw.setdefault("company", "Authority Cafe")
     kw.setdefault("segment", "cafe")
-    kw.setdefault("phone", "9876543210")
+    kw.setdefault("phone", "9855593323")
     lead = B2BLead(**kw)
     db.add(lead)
     db.commit()
@@ -54,12 +54,18 @@ def _lead(db, **kw):
 
 def _arm(monkeypatch):
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
+    # Tests using _arm exercise lead-level policy, not the production emergency stop.
+    monkeypatch.setenv("AI_CALLING_KILL_SWITCH", "0")
     monkeypatch.setattr(voice_router, "config_status", lambda: (True, "configured"))
     monkeypatch.setattr(voice_router, "active", lambda: "nuraveda")
+    # Deterministic runs: the business-hours gate would otherwise make
+    # eligibility depend on the wall clock (IST 09:00-18:00).
+    monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
 
 
 def test_flag_off_blocks_trigger_even_with_a_patched_dialler(db, registry, monkeypatch):
     monkeypatch.setenv("AI_CALLING_ENABLED", "0")
+    monkeypatch.setenv("AI_CALLING_KILL_SWITCH", "0")
     placed = []
     monkeypatch.setattr(voice_router, "place_call",
                         lambda *a, **k: placed.append(1) or type("R", (), {"placed": True, "error": "", "provider_call_id": "x"})())
@@ -105,10 +111,12 @@ def test_run_cycle_still_calls_when_email_is_draft_only(db, registry, monkeypatc
     monkeypatch.setattr(voice_router, "place_call",
                         lambda lead, **k: calls.append(lead.id) or Result())
 
-    _lead(db, company="Draft Only Cafe", phone="9876543210",
-          email="info@draft.example", email_trust=DISCOVERED,
-          email_confidence=10, estimated_value=0, coffee_buying_score=70,
-          stage_entered_date=datetime.utcnow())
+    from tests.cohort_fixture import admit
+    lead = _lead(db, company="Draft Only Cafe", phone="9855593323",
+                 email="info@draft.example", email_trust=DISCOVERED,
+                 email_confidence=10, estimated_value=0,
+                 stage_entered_date=datetime.utcnow())
+    admit(monkeypatch, db, [lead], calls=True)
 
     result = run_cycle(db, limit=5)
     assert calls, result

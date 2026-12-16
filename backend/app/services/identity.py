@@ -55,8 +55,12 @@ EMAIL_EXACT_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$
 # by a space or dash. The three previous copies each handled a subset — the
 # harvester accepted the split form, the enrichment engine did not — so the
 # same page yielded different numbers depending on which module read it.
+# 27 Oct 2026: digit boundaries. Without them the first alternative matched a
+# 10-digit window INSIDE a longer digit run -- facebook.com/106106944413135
+# yielded "6106944413", the source of the dead +91 6060/6106/6144/6968 numbers.
+# (?<=\b0) keeps a leading trunk 0 ("09876543210") matching as before.
 PHONE_RE = re.compile(
-    r"(?:\+?91[\s\-]?)?(?:[6-9]\d{4}[\s\-]?\d{5}|\b[6-9]\d{9}\b)")
+    r"(?:(?<=\b0)|(?<!\d))(?:\+?91[\s\-]?)?(?:[6-9]\d{4}[\s\-]?\d{5}|\b[6-9]\d{9}\b)(?!\d)")
 
 
 def digits_only(value) -> str:
@@ -110,6 +114,96 @@ def is_mobile(value) -> bool:
     return not is_landline(value)
 
 
+# 8 Oct 2026 (founder): the AI call queue selects ONLY numbers the voice service
+# can actually dial. Exact mirror of ai-voice-agent/src/lib/phone.js
+# normalizePhone() + isIndianMobile() (/^\+91[6-9]\d{9}$/), which
+# trigger-livekit-call.js applies before SIP ("PRE_RING_FAILURE: not a valid
+# Indian mobile for Plivo"). Keep the two in step. Landline-only leads are not
+# changed in any way; they simply are not picked for calls (email unaffected).
+_VOICE_E164_RE = re.compile(r"[1-9]\d{6,14}")
+_VOICE_IN_MOBILE_RE = re.compile(r"\+91[6-9]\d{9}")
+
+
+def voice_e164(raw) -> str | None:
+    """Python port of the voice service's normalizePhone(): E.164 or None."""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    s = re.sub(r"[\s\-().]", "", s)
+    if s.startswith("+"):
+        d = s[1:]
+        return "+" + d if _VOICE_E164_RE.fullmatch(d) else None
+    if s.startswith("0"):
+        s = s[1:]
+    if s.startswith("91") and len(s) == 12 and s[2:3] in tuple("6789"):
+        return "+91" + s[2:]
+    if len(s) == 10 and s[0] in "6789":
+        return "+91" + s
+    if len(s) == 10:
+        return None
+    if _VOICE_E164_RE.fullmatch(s) and len(s) > 10:
+        return "+" + s
+    return None
+
+
+def is_voice_dialable_mobile(raw) -> bool:
+    """True only for a number the voice service will dial: +91 then 10 digits starting 6-9."""
+    e = voice_e164(raw)
+    return bool(e and _VOICE_IN_MOBILE_RE.fullmatch(e))
+
+
+# 27 Oct 2026 (Hiten, 15:13 IST: "i want you to call their landlines"). Mirror
+# of ai-voice-agent/src/lib/phone.js normalizeVoiceDialable(). A valid landline
+# is geographic: STD code + subscriber = 10 national digits (after dropping
+# +91/91 or a trunk 0), first digit 1-5. Toll-free / premium / non-geographic
+# (1800, 1860, 1900) are never dialled. Keep the two in step.
+NON_GEOGRAPHIC_PREFIXES = ("1800", "1860", "1900")
+_VOICE_IN_LANDLINE_RE = re.compile(r"\+91[1-5]\d{9}")
+
+
+def indian_national(raw) -> str | None:
+    """National significant digits of an Indian number, or None."""
+    if not raw:
+        return None
+    s = re.sub(r"[\s\-().]", "", str(raw).strip())
+    if not s:
+        return None
+    if s.startswith("+"):
+        if not s.startswith("+91"):
+            return None
+        s = s[3:]
+    elif s.startswith("91") and len(s) == 12:
+        s = s[2:]
+    if s.startswith("0"):
+        s = s[1:]
+    return s if s.isdigit() else None
+
+
+def is_non_geographic(raw) -> bool:
+    n = indian_national(raw)
+    return bool(n) and n.startswith(NON_GEOGRAPHIC_PREFIXES)
+
+
+def voice_dialable_e164(raw) -> str | None:
+    """+91XXXXXXXXXX for a dialable Indian mobile or geographic landline, else None."""
+    n = indian_national(raw)
+    if not n or len(n) != 10:
+        return None
+    e = "+91" + n
+    if _VOICE_IN_MOBILE_RE.fullmatch(e):
+        return e
+    if _VOICE_IN_LANDLINE_RE.fullmatch(e) and not n.startswith(NON_GEOGRAPHIC_PREFIXES):
+        return e
+    return None
+
+
+def is_voice_dialable(raw) -> bool:
+    """True for a number the voice service will dial: Indian mobile or geographic landline."""
+    return voice_dialable_e164(raw) is not None
+
+
 # Promoted from app/api/endpoints.py's private _is_placeholder_phone /
 # _is_id_derived_phone (2026-07-17 audit: 67 leads found live carrying
 # id-derived fake numbers, e.g. +91-98765-00156 on lead 156). Those detectors
@@ -120,15 +214,28 @@ def is_mobile(value) -> bool:
 # cleanup endpoint and the calling gate read the same definition, the same
 # reason every other phone/email rule in this module was consolidated: two
 # copies agree on the day they're written and silently disagree later.
+# 15 Oct 2026 (founder-approved, Hiten): exact numbers exempt from the
+# repeated-digit check only. Both are published on Nestle Professional's
+# distributor locator (https://www.nestleprofessional.in/distributor-locator):
+#   9999975792 Khandelwal food, Moradabad (lead 2281)
+#   9918977777 Sai International, Lucknow (lead 2300)
+# Every other gate (DNC, hours, mobile-only, SIP_INVALID, ...) still applies.
+FABRICATED_PATTERN_EXEMPT = frozenset({"9999975792", "9918977777"})
+
+
 def is_fabricated_pattern(value) -> bool:
-    """Digit-run / sequence placeholders: 8888888888, 9999999999, 12345…"""
+    """Digit-run / sequence placeholders: 8888888888, 9999999999, 123456, 9876543210…"""
     if not value:
         return False
     digits = re.sub(r"\D", "", str(value))
     core = digits[-10:] if len(digits) >= 10 else digits
+    if core in FABRICATED_PATTERN_EXEMPT:
+        return False
     if len(set(core)) <= 2:
         return True
-    return bool(re.search(r"(12345|00000|11111)", core))
+    if core in ("9876543210", "0123456789", "1234567890", "0987654321"):
+        return True
+    return bool(re.search(r"(123456|234567|345678|456789|987654|876543|765432|654321|543210|00000|11111|22222|33333|44444|55555|66666|77777|88888|99999)", core))
 
 
 def is_id_derived_phone(value, record_id) -> bool:

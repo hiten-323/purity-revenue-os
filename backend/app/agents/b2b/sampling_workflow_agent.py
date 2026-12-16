@@ -67,7 +67,7 @@ class SamplingWorkflowAgent:
     SKU_DESCRIPTIONS = {
         "Purica":      "smooth, balanced — perfect for office pantries",
         "Bold":        "bold, rich — best for serious coffee drinkers",
-        "Ultra Blend": "premium freeze-dried blend — popular for corporate gifting",
+        "Ultra Blend": "rich agglomerated coffee-chicory blend — popular for corporate gifting",
         "Purista":     "premium, low-caffeine gourmet Robusta",
     }
 
@@ -213,7 +213,7 @@ Many of our B2B partners told us the same thing after their first taste:
 
 I'd love to have a quick 20-minute call to discuss:
 ✓ Pricing for your volume ({req.city}-based supply)
-✓ Trial order terms (no minimum for first order)
+✓ Starter carton order terms (12 glass jars at direct factory rates)
 ✓ How we handle delivery and replenishment
 
 Would any of these times work for you?
@@ -223,6 +223,9 @@ Would any of these times work for you?
 
 Looking forward to brewing a great partnership ☕
 
-Warm regards,
-Purity Beans B2B Team
+Regards,
+Hiten Jain
+Founder, Purity Beans | p3online.in
+Call +91 90849 58495
+WhatsApp +91 98555 93323
 """

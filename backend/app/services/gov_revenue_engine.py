@@ -29,13 +29,10 @@ COMPANY_PROFILE = {
         "Purica — freeze-dried instant coffee",
         "Purista — freeze-dried instant coffee",
         "Bold — premium agglomerated instant coffee",
-        "Ultra Blend — 80% Arabica / 20% chicory, not a pure coffee",
+        "Ultra Blend — premium instant coffee",
     ],
     "true_claims": [
-        "25% trade + 5% cash discount on MRP (up to 30%), direct factory rates, any quantity / no MOQ",
-        "Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee",
-        "Pure coffee starts at about ₹3 a cup",
-        "The Variety Box starter pack is ₹877 and is not a sample",
+        "Pure coffee, no chicory (Purica, Purista, Bold, Prima), no fillers",
         "No artificial flavours or additives",
         "Food-grade lead-free glass jars (50g & 100g)",
         "FSSAI licensed",
@@ -214,7 +211,8 @@ def ai_tender_analysis(tender) -> dict | None:
         if m:
             analysis = json.loads(m.group(0))
             analysis["generated_at"] = datetime.utcnow().isoformat()
-            analysis["model"] = f"{source}/{'gpt-oss-120b' if source == 'cerebras' else 'llama3.2:3b'}"
+            from app.services.llm_client import last_model as _llm_last_model
+            analysis["model"] = f"{source}/{_llm_last_model() or 'unknown'}"
             return analysis
     except Exception as _exc:
         # Swallowed on purpose — this path must not break the

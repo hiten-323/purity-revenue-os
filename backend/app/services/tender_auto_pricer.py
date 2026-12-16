@@ -80,8 +80,7 @@ Monthly Value: Rs {monthly_value:,.0f}
 Annual Contract Value: Rs {annual_value:,.0f}
 
 Why Purity Beans:
-- No artificial flavours. Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee
-- 25% trade + 5% cash discount on MRP (up to 30%), direct factory rates, any quantity / no MOQ
+{'- No artificial flavours' if 'ultra' in str(product).lower() else '- No artificial flavours, no chicory - pure coffee'}
 - GeM-registered supplier (UDYAM-PB-XXXX)
 - 7-day delivery guarantee across Punjab/Haryana
 - Flexible payment: 30-day credit on orders above Rs 10,000/month

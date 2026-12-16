@@ -33,59 +33,7 @@ LOW_FIT           = "LOW_FIT"
 
 # Below this, category evidence says coffee is not part of the business.
 # 0 is NOT low fit — it means no evidence matched, which is NEEDS_ENRICHMENT.
-# The send queue still gates both out: unclassified and low-fit leads are not
-# ranked ahead of a real buyer. Office pantries sit at 45, just above this line.
 LOW_FIT_BELOW = 40
-
-# First-party proof that a business exists, used by the morning founder queue.
-# Maps rating/reviews remain required when the only mark on the row is a seeder.
-_LOCATOR_TOKENS = {
-    "NESTLE_DISTRIBUTOR_LOCATOR",
-    "NESTLE DISTRIBUTOR LOCATOR",
-    "OFFICIAL_LOCATOR",
-    "OFFICIAL LOCATOR",
-    "WEBSITE",
-    "OFFICIAL_WEBSITE",
-    "OFFICIAL WEBSITE",
-}
-def _published_source_text(lead) -> str:
-    return " ".join(
-        str(getattr(lead, field, "") or "")
-        for field in ("phone_source", "email_source", "lead_source", "acquisition_source")
-    ).upper()
-
-
-def first_party_published(lead) -> bool:
-    """Own website, an official locator, or a Places id. Not a seeder mark."""
-    if (getattr(lead, "place_id", None) or "").strip():
-        return True
-    website = (getattr(lead, "website", None) or "").strip().lower()
-    if website.startswith("http://") or website.startswith("https://"):
-        return True
-    blob = _published_source_text(lead)
-    if "NESTLE" in blob and "LOCATOR" in blob:
-        return True
-    if "DISTRIBUTOR_LOCATOR" in blob or "DISTRIBUTOR LOCATOR" in blob:
-        return True
-    for token in re.split(r"[,|/]+", blob):
-        if token.strip() in _LOCATOR_TOKENS:
-            return True
-    return False
-
-
-def morning_queue_verified(lead) -> bool:
-    """Whether this row may enter the founder's morning queue.
-
-    A Maps rating or review count is proof for any row. A first-party
-    published source (the business's own site, an official locator such as
-    the Nestlé distributor list, or a place id) is also proof. Unknown rows
-    and seeder-only rows still need the Maps rating or review count.
-    """
-    if getattr(lead, "maps_rating", None) or getattr(lead, "maps_reviews_count", None):
-        return True
-    if first_party_published(lead):
-        return True
-    return False
 
 # Marketing tails a directory appends. Cutting at the first one keeps the
 # actual trading name and drops the SEO.
@@ -93,7 +41,7 @@ _TAIL = re.compile(
     r"\s*[\|\u2013\u2014]\s*.*$"                      # anything after | – —
     r"|\s+-\s+(?:shared|coworking|multispeciality|multi[- ]?speciality|best|top|no\.?\s*1)\b.*$"
     r"|\s*\(\s*(?:since|est\.?)\s*\d{4}\s*\)\s*$"       # "( SINCE 2008)" — note the space
-    r"|\s*/\s*.*(?:services|solutions).*$",          # "X / X CATERING SERVICES"
+    r"|\s*/\s*.*(?:services|solutions)\b.*$",          # "X / X CATERING SERVICES"
     re.I)
 _LOC_SUFFIX = re.compile(r"\s+(?:in|near|at)\s+[A-Z][\w\s]*$")
 _LEGAL = re.compile(r"\s+(pvt\.?\s*ltd\.?|private limited|llp|inc\.?)\s*$", re.I)
@@ -169,8 +117,14 @@ def classify_candidate(lead: Any, db: Any = None) -> dict:
     fit = getattr(lead, "coffee_buying_score", 0) or 0
 
     if getattr(lead, "do_not_call", False) or (getattr(lead, "status", "") or "") in (
-            "DO_NOT_CONTACT", "CLOSED_LOST", "DISQUALIFIED"):
+            "DO_NOT_CONTACT", "CLOSED_LOST", "DISQUALIFIED", "CLOSED_NO_FIT"):
         return {"bucket": SUPPRESSED, "reason": "opted out or disqualified",
+                "display_name": display_name(raw)}
+
+    from app.services.category_classifier import is_disqualified_non_coffee
+    disq, disq_tag, disq_why = is_disqualified_non_coffee(raw, address=getattr(lead, "address", ""))
+    if disq:
+        return {"bucket": SUPPRESSED, "reason": f"non-coffee industry: {disq_why}",
                 "display_name": display_name(raw)}
 
     conflict = location_conflict(raw, city)

@@ -69,6 +69,23 @@ def report(db: Session = Depends(get_db)) -> dict[str, Any]:
     return build_intelligence_report(db)
 
 
+from app.api.auth import require_outreach_status_token
+
+
+@router.get("/status", operation_id="get_outreach_intelligence_status", dependencies=[Depends(require_outreach_status_token)])
+def status(hours: int = 3, limit: int = 50, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Live read-only Auto-Outreach status aggregated over the last N hours."""
+    from app.services.outreach_intelligence.status import get_live_outreach_status
+    return get_live_outreach_status(db, hours=hours, limit=limit)
+
+
+@router.get("/status/health", operation_id="get_outreach_intelligence_status_health")
+def status_health(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Read-only health check for outreach status reporting."""
+    from app.services.outreach_intelligence.status import get_outreach_status_health
+    return get_outreach_status_health(db)
+
+
 @router.get("/lead/{lead_id}/profile")
 def lead_profile(lead_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     from app.models.models import B2BLead

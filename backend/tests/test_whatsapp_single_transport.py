@@ -54,7 +54,7 @@ def test_no_module_hardcodes_a_whatsapp_provider_endpoint():
         rel = os.path.relpath(path, BACKEND)
         if rel in ALLOWED:
             continue
-        src = open(path, encoding="utf-8", errors="replace").read()
+        src = open(path, encoding="utf-8-sig", errors="replace").read()  # 1 Dec: tolerate a UTF-8 BOM (call_intelligence/listening.py)
         for node in ast.walk(ast.parse(src)):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if "backend.aisensy.com" in node.value:
@@ -156,6 +156,7 @@ def test_2xx_without_a_message_id_is_accepted_not_failed(monkeypatch):
     monkeypatch.setenv("AISENSY_API_KEY", "k")
     monkeypatch.setenv("WHATSAPP_TEMPLATE", "Purity Outreach")
     monkeypatch.setenv("WHATSAPP_CAMPAIGN_LIVE", "1")
+    monkeypatch.setattr("app.services.outbound_cohort.before_aisensy", lambda *a, **k: None)
 
     r = transport.send_template("9876543210", "Purity Outreach",
                                 client=_fake_client(200, '{"success":true}'))
@@ -171,6 +172,7 @@ def test_a_message_id_is_used_when_the_provider_gives_one(monkeypatch):
     monkeypatch.setenv("AISENSY_API_KEY", "k")
     monkeypatch.setenv("WHATSAPP_TEMPLATE", "Purity Outreach")
     monkeypatch.setenv("WHATSAPP_CAMPAIGN_LIVE", "1")
+    monkeypatch.setattr("app.services.outbound_cohort.before_aisensy", lambda *a, **k: None)
 
     for body in ('{"messageId":"abc123"}', '{"data":{"id":"abc123"}}',
                  '{"wamid":"abc123"}'):
@@ -184,6 +186,7 @@ def test_non_2xx_is_a_failure_with_the_status_named(monkeypatch):
     monkeypatch.setenv("AISENSY_API_KEY", "k")
     monkeypatch.setenv("WHATSAPP_TEMPLATE", "Purity Outreach")
     monkeypatch.setenv("WHATSAPP_CAMPAIGN_LIVE", "1")
+    monkeypatch.setattr("app.services.outbound_cohort.before_aisensy", lambda *a, **k: None)
 
     r = transport.send_template("9876543210", "Purity Outreach",
                                 client=_fake_client(400, '{"error":"campaign not live"}'))
@@ -245,6 +248,7 @@ def test_msisdn_normalisation_matches_the_sender():
 # ---------------------------------- verification: NULL is not the same as no --
 
 def test_null_verification_no_longer_blocks_but_a_negative_still_does(tmp_path, monkeypatch):
+    from datetime import datetime
     """whatsapp_verified was set by Evolution's /chat/whatsappNumbers, a
     WhatsApp-Web capability. Meta exposes no equivalent — enumerating its users
     is exactly what it will not allow — so nobody can ask any more.
@@ -258,7 +262,8 @@ def test_null_verification_no_longer_blocks_but_a_negative_still_does(tmp_path, 
     from app.services import outreach_orchestrator as o
     from conftest import memory_engine
 
-    monkeypatch.setenv("AISENSY_ENABLED", "1")
+    from wa_klaviyo_harness import klaviyo_flags
+    klaviyo_flags(monkeypatch)                 # Klaviyo transport on (dummy key, no network)
     eng = memory_engine()
     Base.metadata.create_all(eng)
     db = sessionmaker(bind=eng)()
@@ -266,6 +271,9 @@ def test_null_verification_no_longer_blocks_but_a_negative_still_does(tmp_path, 
         lead = B2BLead(company="Cafe", phone="9000000009", segment="horeca")
         lead.whatsapp_number = "9876543210"
         lead.consent_status = "EXPLICIT"          # consent is not the blocker here
+        lead.consent_source = "AI_CALL_WHATSAPP_REQUEST"
+        lead.consent_phone = "9876543210"
+        lead.consent_timestamp = datetime.utcnow()
         db.add(lead)
         db.commit()
 
@@ -294,29 +302,47 @@ def test_consent_is_still_the_binding_gate(tmp_path, monkeypatch):
     from app.models.models import B2BLead, Base
     from app.services import outreach_orchestrator as o
     from conftest import memory_engine
+    from app.services.whatsapp_sender import send_whatsapp
+    from wa_klaviyo_harness import klaviyo_on, approved_draft
 
-    monkeypatch.setenv("AISENSY_ENABLED", "1")
+    klaviyo = klaviyo_on(monkeypatch, tmp_path)       # Klaviyo on, network mocked
     eng = memory_engine()
     Base.metadata.create_all(eng)
     db = sessionmaker(bind=eng)()
     try:
+        from wa_klaviyo_harness import _TEST_ALLOW
         lead = B2BLead(company="Cafe", phone="9000000009", segment="horeca")
         lead.whatsapp_number = "9876543210"
         lead.consent_status = "UNKNOWN"
         db.add(lead)
         db.commit()
+        _TEST_ALLOW.add(lead.id)
 
         v = o.eligibility(lead, db)["whatsapp"]
         assert v["eligible"] is False
-        assert "opt-in" in v["reason"]
+        assert "consent" in v["reason"].lower() or "AI call" in v["reason"]
+
+        # The send path is gated by the same consent, approved draft or not.
+        r = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+        assert r.status == "blocked" and ("opt-in" in r.reason or "consent_status=UNKNOWN" in r.reason)
+        assert klaviyo.calls == []
+
+        # EXPLICIT consent that did not come from an AI call still cannot send on Klaviyo.
+        lead.consent_status = "EXPLICIT"
+        lead.consent_source = "EMAIL_REPLY"
+        lead.consent_phone = lead.whatsapp_number
+        lead.evidence_sha256 = "c" * 64
+        db.commit()
+        r = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+        assert r.status == "blocked" and "AI call" in r.reason
+        assert klaviyo.calls == []
     finally:
         db.close()
         eng.dispose()
 
 
 def test_calls_are_not_restricted_to_mobiles(tmp_path, monkeypatch):
-    """AI calls go to every number. A landline is perfectly callable — it is
-    only WhatsApp that cannot reach one."""
+    """Voice dials: Indian mobiles AND geographic landlines (27 Oct, Hiten); toll-free refused."""
     from sqlalchemy.orm import sessionmaker
 
     from app.models.models import B2BLead, Base
@@ -333,12 +359,30 @@ def test_calls_are_not_restricted_to_mobiles(tmp_path, monkeypatch):
     Base.metadata.create_all(eng)
     db = sessionmaker(bind=eng)()
     try:
-        for phone in ("9876543210", "0172-5019876", "022-24567890"):
+        # Mobile is dialable
+        lead_mob = B2BLead(company="Biz Mobile", phone="9814012345", segment="horeca")
+        db.add(lead_mob)
+        db.commit()
+        ok, why = pipeline.may_place_ai_call(lead_mob)
+        assert ok is True, f"9814012345 was refused: {why}"
+
+        # 27 Oct (Hiten): geographic landlines are dialable now
+        for phone in ("0172-5019876", "022-28345912"):
             lead = B2BLead(company=f"Biz {phone}", phone=phone, segment="horeca")
             db.add(lead)
             db.commit()
             ok, why = pipeline.may_place_ai_call(lead)
-            assert ok is True, f"{phone} was refused: {why}"
+            assert ok is True, f"{phone} landline was refused: {why}"
+
+        # Toll-free / premium stay refused (email-only)
+        for phone in ("+91 1800 891 0001", "1860-500-1234"):
+            lead = B2BLead(company=f"Biz {phone}", phone=phone, segment="horeca")
+            db.add(lead)
+            db.commit()
+            ok, why = pipeline.may_place_ai_call(lead)
+            # 27 Oct: the import-time phone check flags it INVALID at insert, which refuses first
+            assert ok is False and ("voice rule" in why or "phone_trust=INVALID" in why), f"{phone} should be refused: {why}"
+            assert lead.phone_trust == "INVALID" and not lead.do_not_call
     finally:
         db.close()
         eng.dispose()

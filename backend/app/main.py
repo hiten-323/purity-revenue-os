@@ -17,49 +17,41 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.api.endpoints import router as api_router
 from app.api.founder_router import router as founder_router
+from app.api.recording_agent_router import router as recording_agent_router
 from app.api.whatsapp_gateway import router as whatsapp_gateway_router
 from app.api.marketplace_router import router as marketplace_router
-from app.api.outreach_status_router import router as outreach_status_router
+from app.api.innovations_router import router as innovations_router
+from app.api.indiamart_inbound import router as indiamart_inbound_router
+from app.api.first_100_router import router as first_100_router
 from app.database.database import engine, Base, get_db
 from app.database.schema import assert_schema_compatible
 from app.api.auth import is_protected_webhook_path, require_api_admin
 import redis
 
-app = FastAPI(title="Purity Beans AI Operating System")
+app = FastAPI(title="Purity Beans AI Operating System", docs_url=None, redoc_url=None, openapi_url=None)
 
-# Read-only does not mean public. These endpoints expose operational, CRM,
-# marketplace, Shopify, webhook or founder data and therefore require the same
-# admin credential as state-changing API routes.
-SENSITIVE_GET_PATHS = {
-    "/api/v1/dashboard",
-    "/api/v1/sales",
-    "/api/v1/inventory",
-    "/api/v1/marketplaces",
-    "/api/v1/recommendations",
-    "/api/v1/founder/dashboard",
-    "/api/v1/founder/decision-dashboard",
-    "/api/v1/crew/status",
-    "/api/v1/shopify/snapshot",
-    "/api/v1/shopify/orders",
-    "/api/v1/shopify/inventory",
-    "/api/v1/webhooks/shopify/events",
-    "/api/v1/outreach/status",
-    # call learning loop: founder follow-up list carries company names
-    "/api/v1/outreach-intelligence/calls",
-    "/api/v1/settings",
+PUBLIC_GET_PATHS = {
+    "/api/v1/health", "/api/v1/ping",
+    "/api/v1/outreach/status", "/api/v1/outreach-status",
+    "/api/v1/outreach/status/health", "/api/v1/outreach/report",
 }
+
+
+def _is_public_get_path(path: str) -> bool:
+    if path in PUBLIC_GET_PATHS:
+        return True
+    import re
+    return bool(re.fullmatch(r"/api/v1/b2b/track/open/[0-9]+", path))
 
 
 @app.middleware("http")
 async def protect_api(request: Request, call_next):
     path = request.url.path
-    is_mutation = (
-        path.startswith("/api/v1/")
-        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        and not is_protected_webhook_path(path)
-    )
-    is_sensitive_get = request.method == "GET" and path in SENSITIVE_GET_PATHS
-    if is_mutation or is_sensitive_get:
+    is_api = path.startswith("/api/v1/")
+    is_mutation = is_api and request.method in {"POST", "PUT", "PATCH", "DELETE"} and not is_protected_webhook_path(path)
+    is_recording_agent_read = is_api and request.method in {"GET", "HEAD"} and (path == "/api/v1/recordings" or path.startswith("/api/v1/recordings/"))
+    is_protected_read = is_api and request.method in {"GET", "HEAD"} and not _is_public_get_path(path) and not is_recording_agent_read
+    if is_mutation or is_protected_read:
         try:
             require_api_admin(request)
         except HTTPException as exc:
@@ -227,6 +219,7 @@ async def startup():
             "ai_retry_after": "DATETIME",
             "ai_interest_level": "VARCHAR",
             "founder_callback_window": "VARCHAR",
+            "callback_retry_count": "INTEGER DEFAULT 0",
             "lead_temperature_score": "FLOAT DEFAULT 0.0",
             "lead_temperature_tier": "VARCHAR",
             "reality_score": "FLOAT DEFAULT 0.0",
@@ -365,12 +358,19 @@ async def startup():
         # a known last_call_date and an already-due 72h retry are recovered.
         cursor.execute("""
             UPDATE b2b_leads
-               SET ai_retry_after = datetime(last_call_date, '+72 hours')
+               SET outreach_stage = 'AI_NO_ANSWER',
+                   ai_retry_after = datetime(last_call_date, '+72 hours')
              WHERE outreach_stage = 'AI_CALL_ATTEMPTED'
-               AND ai_retry_after IS NULL
                AND ai_call_count < 3
                AND last_call_date IS NOT NULL
                AND datetime(last_call_date, '+72 hours') <= datetime('now');
+        """)
+        cursor.execute("""
+            UPDATE b2b_leads
+               SET ai_retry_after = datetime(last_call_date, '+72 hours')
+             WHERE outreach_stage = 'AI_NO_ANSWER'
+               AND ai_retry_after IS NULL
+               AND last_call_date IS NOT NULL;
         """)
         conn.commit()
 
@@ -396,7 +396,9 @@ async def startup():
                 "retail_kirana", "corporate_office", "office_pantry", "manufacturing",
                 "facility_management", "hotel", "restaurant", "cafe", "hospital",
                 "school", "college", "government", "corporate_gifting", "private_label",
-                "franchise", "institutional_buyer", "needs_reclassification", "unknown"
+                "franchise", "institutional_buyer", "needs_reclassification", "unknown",
+                # 7 Oct 2026: festive categories must survive API restarts
+                "caterer", "home_services"
             ):
                 continue
 
@@ -434,9 +436,12 @@ app.add_middleware(
 
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(founder_router, prefix="/api/v1")
+app.include_router(recording_agent_router, prefix="/api/v1")
 app.include_router(whatsapp_gateway_router, prefix="/api/v1")
 app.include_router(marketplace_router, prefix="/api/v1")
-app.include_router(outreach_status_router, prefix="/api/v1")
+app.include_router(innovations_router, prefix="/api/v1")
+app.include_router(indiamart_inbound_router, prefix="/api/v1")
+app.include_router(first_100_router, prefix="/api/v1")
 
 @app.get("/")
 def read_root():
@@ -492,4 +497,18 @@ def health_check(db: Session = Depends(get_db)):
     return JSONResponse(
         status_code=200 if health_status["status"] == "healthy" else 503,
         content=health_status,
+    )
+
+
+@app.get("/download/leads-excel")
+@app.get("/api/v1/download/leads-excel")
+def download_leads_excel():
+    from fastapi.responses import FileResponse
+    excel_path = (Path(__import__("os").getenv("PPP_DIR", "/opt/purity-revenue-os/ppp")) / "Purity_Beans_High_Intent_Outreach_Leads.xlsx")
+    if not excel_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(
+        path=str(excel_path),
+        filename="Purity_Beans_High_Intent_Outreach_Leads.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )

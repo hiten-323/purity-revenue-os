@@ -19,7 +19,10 @@ readiness metrics; /health only covers what is needed to serve a request.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+
+# A drain pass the gate HELD within this window means waiting, not stalled.
+GATE_HOLD_FRESH_SECONDS = 1800
 
 # How stale a beat may be before the component is considered dead. Set per
 # component from its actual cadence, not a single global guess: the worker
@@ -91,7 +94,7 @@ def queue_health(db) -> dict:
     depth alone cannot tell those apart. Age is the signal; depth is context.
     """
     from app.models.models import WorkflowEvent
-    from app.services.send_queue import pending, APPROVAL_EVENT
+    from app.services.send_queue import pending, oldest_live_approval, last_gate_hold
 
     now = datetime.utcnow()
     try:
@@ -99,14 +102,15 @@ def queue_health(db) -> dict:
     except Exception as e:
         return {"error": f"{e.__class__.__name__}: {e}"[:100]}
 
+    # 17 Nov 2026 (Hiten 11:10 PM IST "Yes, fix both"): age the queue by the
+    # oldest approval pending() actually counts. The old query took the oldest
+    # OUTREACH_APPROVED of any age/actor, so a revoked 23 Oct approval on lead
+    # 1751 reported a 14 Nov approval as 25 days stuck and pinned /health 503.
     oldest_age = None
     if waiting:
-        row = db.query(WorkflowEvent.occurred_at).filter(
-            WorkflowEvent.event_type == APPROVAL_EVENT,
-            WorkflowEvent.lead_id.in_([l.id for l in waiting])
-        ).order_by(WorkflowEvent.occurred_at.asc()).first()
-        if row and row[0]:
-            oldest_age = int((now - row[0]).total_seconds())
+        t = oldest_live_approval(db, waiting)
+        if t:
+            oldest_age = int((now - t).total_seconds())
 
     sent = db.query(WorkflowEvent.occurred_at).filter(
         WorkflowEvent.event_type == "EMAIL_SENT"
@@ -118,7 +122,26 @@ def queue_health(db) -> dict:
     stalled = bool(waiting) and (oldest_age or 0) > 7200 and \
         (last_send_age is None or last_send_age > 7200)
 
-    return {"pending": len(waiting),
-            "oldest_pending_seconds": oldest_age,
-            "last_successful_send_seconds_ago": last_send_age,
-            "stalled": stalled}
+    # 17 Nov 2026: a send gate HELD the queue on the drain's latest pass
+    # (outside sending hours, daily/lane cap, pacing). The worker is draining
+    # and the gate is deciding - the queue is waiting, not stalled. Only a
+    # FRESH hold counts: if the drain stops, holds age past 30 min and the
+    # stall alarm returns. Gates themselves are untouched.
+    held_at, held_why = (None, "")
+    if waiting:
+        try:
+            held_at, held_why = last_gate_hold(
+                db, waiting, since=now - timedelta(seconds=GATE_HOLD_FRESH_SECONDS))
+        except Exception:
+            held_at, held_why = (None, "")
+    if stalled and held_at is not None:
+        stalled = False
+
+    out = {"pending": len(waiting),
+           "oldest_pending_seconds": oldest_age,
+           "last_successful_send_seconds_ago": last_send_age,
+           "stalled": stalled}
+    if held_at is not None:
+        out["held_by_gate"] = held_why
+        out["last_gate_hold_seconds_ago"] = int((now - held_at).total_seconds())
+    return out

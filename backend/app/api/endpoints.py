@@ -52,6 +52,34 @@ def get_marketplaces():
 def get_recommendations():
     return {"message": "Recommendations data"}
 
+
+from app.api.auth import require_outreach_status_token
+
+
+@router.get("/outreach/status", operation_id="get_outreach_status", dependencies=[Depends(require_outreach_status_token)])
+def get_outreach_status_endpoint(hours: int = 3, limit: int = 50, db: Session = Depends(get_db)):
+    """Live read-only Auto-Outreach status aggregated over the last N hours."""
+    from app.services.outreach_intelligence.status import get_live_outreach_status
+    return get_live_outreach_status(db, hours=hours, limit=limit)
+
+
+@router.get("/outreach-status", operation_id="get_outreach_status_alias", dependencies=[Depends(require_outreach_status_token)])
+def get_outreach_status_alias_endpoint(hours: int = 3, limit: int = 50, db: Session = Depends(get_db)):
+    """Alias for /outreach/status."""
+    from app.services.outreach_intelligence.status import get_live_outreach_status
+    return get_live_outreach_status(db, hours=hours, limit=limit)
+
+
+@router.get(
+    "/outreach/status/health",
+    operation_id="get_outreach_status_health",
+    dependencies=[Depends(require_outreach_status_token)],
+)
+def get_outreach_status_health_endpoint(db: Session = Depends(get_db)):
+    """Read-only health check for outreach status reporting."""
+    from app.services.outreach_intelligence.status import get_outreach_status_health
+    return get_outreach_status_health(db)
+
 from app.agents.amazon.director_ai import AmazonDirectorAI
 
 @router.post("/amazon/director-report")
@@ -236,8 +264,12 @@ def _verify_shopify_hmac(body: bytes, signature: str) -> bool:
     secret = (os.getenv("SHOPIFY_WEBHOOK_SECRET", "") or "").strip()
     if not secret:
         return False
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(digest, signature or "")
+    # 7 Dec 2026 (shopify-hmac-20261207): Shopify signs webhooks with
+    # base64(HMAC-SHA256(raw body, app client secret)) in X-Shopify-Hmac-Sha256.
+    # The previous hexdigest comparison could never match a genuine delivery.
+    import base64 as _b64
+    digest = _b64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+    return hmac.compare_digest(digest.encode(), (signature or "").strip().encode())
 
 
 def _verify_vapi_secret(request: Request) -> tuple[bool, int]:
@@ -251,7 +283,7 @@ def _verify_vapi_secret(request: Request) -> tuple[bool, int]:
     ).strip()
     return hmac.compare_digest(provided, secret), 401
 
-@router.post("/webhooks/shopify/{topic}")
+@router.post("/webhooks/shopify/{topic:path}")
 async def shopify_webhook(topic: str, request: Request, background_tasks: BackgroundTasks):
     """
     Receives Shopify webhooks and routes to the appropriate AI pipeline.
@@ -316,23 +348,176 @@ def _summarise(topic: str, payload: dict) -> dict:
     return {"raw_keys": list(payload.keys())[:5]}
 
 
+
+def _match_shopify_order_to_b2b_lead(db, payload: dict):
+    """Match only a unique exact phone/email identity; never use .first() on duplicates."""
+    from app.models.models import B2BLead
+    from app.services.identity import digits_only
+
+    customer = payload.get("customer") or {}
+    shipping = payload.get("shipping_address") or {}
+    billing = payload.get("billing_address") or {}
+    phone_candidates = [
+        shipping.get("phone"), billing.get("phone"), payload.get("phone"), customer.get("phone")
+    ]
+    email_candidates = [
+        customer.get("email"), payload.get("email"), shipping.get("email"), billing.get("email")
+    ]
+    phone_suffixes = {
+        digits_only(v)[-10:] for v in phone_candidates
+        if v and len(digits_only(v)) >= 10
+    }
+    emails = {str(v).strip().lower() for v in email_candidates if v and "@" in str(v)}
+
+    if not phone_suffixes and not emails:
+        return None, "no_contact_identifier"
+
+    leads = db.query(B2BLead).all()
+    phone_matches = set()
+    email_matches = set()
+    for lead in leads:
+        lead_phone = digits_only(getattr(lead, "phone", "") or "")
+        if len(lead_phone) >= 10 and lead_phone[-10:] in phone_suffixes:
+            phone_matches.add(lead.id)
+        lead_email = (getattr(lead, "email", "") or "").strip().lower()
+        if lead_email and lead_email in emails:
+            email_matches.add(lead.id)
+
+    if len(phone_matches) > 1:
+        return None, "ambiguous_phone_match"
+    if len(email_matches) > 1:
+        return None, "ambiguous_email_match"
+    if phone_matches and email_matches and phone_matches != email_matches:
+        return None, "phone_email_conflict"
+
+    matched_ids = phone_matches or email_matches
+    if not matched_ids:
+        return None, "no_match"
+    lead_id = next(iter(matched_ids))
+    lead = next((row for row in leads if row.id == lead_id), None)
+    method = "phone+email" if phone_matches and email_matches else ("phone" if phone_matches else "email")
+    return lead, method
+
+
+def _reconcile_shopify_b2b_order(topic: str, payload: dict) -> None:
+    """Reconcile order lifecycle: created != paid; only paid evidence is a conversion."""
+    from app.database.database import SessionLocal
+    from app.services.contact_coordinator import (
+        handle_order_created_event, handle_order_cancelled_event, handle_purchase_event,
+    )
+
+    db = SessionLocal()
+    try:
+        lead, match_method = _match_shopify_order_to_b2b_lead(db, payload)
+        if not lead:
+            _log_event("b2b_order_match_skipped", payload.get("id"), match_method)
+            return
+
+        order_num = str(payload.get("name") or payload.get("id"))
+        amount = float(payload.get("total_price") or 0.0)
+        financial_status = str(payload.get("financial_status") or "unknown").lower()
+
+        if topic == "orders/cancelled" or payload.get("cancelled_at"):
+            changed = handle_order_cancelled_event(
+                lead.id, order_id=order_num, amount=amount,
+                financial_status=financial_status, db=db,
+            )
+            outcome = "b2b_order_cancelled"
+        elif topic == "orders/paid" or financial_status == "paid":
+            changed = handle_purchase_event(
+                lead.id, order_id=order_num, amount=amount, db=db,
+                source="shopify_paid_webhook", financial_status="paid",
+                currency=str(payload.get("currency") or payload.get("presentment_currency") or "INR"),
+            )
+            outcome = "b2b_order_paid"
+        elif topic == "orders/create":
+            changed = handle_order_created_event(
+                lead.id, order_id=order_num, amount=amount,
+                financial_status=financial_status, db=db,
+            )
+            outcome = "b2b_order_pending_payment"
+        else:
+            return
+
+        _log_event(outcome, payload.get("id"),
+                   f"lead={lead.id},match={match_method},touches={changed},financial_status={financial_status}")
+    except Exception as exc:
+        _log.error("Failed to reconcile Shopify order %s (%s): %s",
+                   payload.get("id"), topic, exc)
+    finally:
+        db.close()
+
+
 async def _route_shopify_event(topic: str, payload: dict):
-    """Background handler — connect to AI agents as they come online."""
+    """Background handler — connects Shopify live events directly to Sarvam Voice Agents."""
     if topic == "orders/create":
-        # Future: trigger CRM sync + post-purchase email sequence
         _log_event("order_created", payload.get("id"), payload.get("total_price"))
 
+        # Reconcile B2B purchase state without treating unpaid orders as conversions.
+        _reconcile_shopify_b2b_order("orders/create", payload)
+
+        # Check if Cash on Delivery (COD) order
+        gateways = [str(g).lower() for g in payload.get("payment_gateway_names", [])]
+        is_cod = any("cod" in g or "cash on delivery" in g for g in gateways)
+        if is_cod and not payload.get("cancelled_at") and str(payload.get("financial_status") or "").lower() != "paid":
+            try:
+                import httpx
+                shipping = payload.get("shipping_address") or payload.get("billing_address") or {}
+                phone = shipping.get("phone") or payload.get("phone") or ""
+                customer_name = shipping.get("first_name") or (payload.get("customer") or {}).get("first_name") or "there"
+                items = ", ".join([item.get("title", "") for item in payload.get("line_items", [])[:2]])
+                order_name = payload.get("name", f"#{payload.get('id')}")
+                city = shipping.get("city", "")
+                total = str(payload.get("total_price", "0.00"))
+                secret = os.getenv("LIVEKIT_TOOL_SECRET") or os.getenv("NURAVEDA_TOOL_SECRET", "")  # 3 Nov 2026: secret lives in .env only
+
+                if phone:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        response = await client.post(
+                            "http://127.0.0.1:3104/calls/dispatch",
+                            headers={"X-COD-Tool-Secret": secret, "Content-Type": "application/json"},
+                            json={
+                                "profile": "cod-confirmation",
+                                "phone": phone,
+                                "lang": "hi-IN",
+                                "payload": {
+                                    "order_id": str(payload.get("id")),
+                                    "order_name": order_name,
+                                    "customer_name": customer_name,
+                                    "items": items,
+                                    "total_price": total,
+                                    "city": city,
+                                    "phone": phone,
+                                },
+                                "idempotencyKey": f"cod-{payload.get('id')}",
+                            }
+                        )
+                    if response.status_code >= 400:
+                        _log_event("sarvam_cod_call_blocked", payload.get("id"), f"http={response.status_code}")
+                    else:
+                        _log_event("sarvam_cod_call_enqueued", payload.get("id"), "accepted")
+            except Exception as e:
+                print(f"[Shopify→Sarvam] Failed to enqueue COD verification: {e}")
+
+    elif topic in ("orders/paid", "orders/updated", "orders/cancelled"):
+        _log_event("order_status_changed", payload.get("id"), payload.get("financial_status"))
+        _reconcile_shopify_b2b_order(topic, payload)
+
     elif topic in ("checkouts/create", "checkouts/update"):
-        if not payload.get("completed_at"):
-            # Future: trigger abandoned cart recovery via Make.com
-            _log_event("cart_abandoned", payload.get("id"), payload.get("total_price"))
+        if not payload.get("completed_at") and payload.get("abandoned_checkout_url"):
+            # Do not call immediately on checkout creation/update. The dedicated
+            # recovery daemon waits ABANDON_MIN_MINUTES, rechecks for an order,
+            # enforces Sunday/DND/caps, and requires explicit marketing consent.
+            _log_event(
+                "cart_abandoned_deferred",
+                payload.get("id"),
+                "delayed recovery daemon owns this checkout; immediate voice dispatch disabled",
+            )
 
     elif topic == "customers/create":
-        # Future: sync to HubSpot CRM
         _log_event("new_customer", payload.get("id"), payload.get("email"))
 
     elif topic == "orders/fulfilled":
-        # Future: trigger sampling workflow for B2B orders
         _log_event("order_fulfilled", payload.get("id"), None)
 
 
@@ -372,6 +557,10 @@ _sample_pipeline: list[dict] = []
 @router.post("/samples/dispatch")
 def dispatch_sample(req: dict):
     """Dispatch a coffee sample and generate all follow-up communications."""
+    from app.services.gate1_holds import provider_armed
+    if not provider_armed("sample"):
+        return {"status": "blocked", "sent": False,
+                "reason": "sample dispatch is not armed"}
     sample_req = SampleRequest(**req)
     record = _sample_agent.create_sample_record(sample_req)
     note = _sample_agent.dispatch_note(sample_req, record.tracking_id)
@@ -614,7 +803,7 @@ def get_b2b_leads(db: Session = Depends(get_db)):
         # Dynamic active Touchpoint
         touchpoint = "Touch 1: Email Outreach Prep"
         if l.status == "EMAIL_SENT":
-            if l.email_opens == 0:
+            if (l.email_opens or 0) == 0:
                 touchpoint = "Touch 2: WhatsApp Outreach"
             else:
                 touchpoint = "Touch 4: LinkedIn Connect"
@@ -663,9 +852,9 @@ def get_b2b_leads(db: Session = Depends(get_db)):
         
         # Engagement history logs
         history = []
-        if l.email_opens > 0:
+        if (l.email_opens or 0) > 0:
             history.append(f"Opened email {l.email_opens} times")
-        if l.email_clicks > 0:
+        if (l.email_clicks or 0) > 0:
             history.append(f"Clicked links {l.email_clicks} times")
         if l.status in ("SAMPLE_SENT", "DELIVERED", "FEEDBACK_PENDING", "FEEDBACK_RECEIVED"):
             history.append("Requested sample")
@@ -1154,7 +1343,7 @@ def update_lead_status(update_req: LeadStatusUpdate, db: Session = Depends(get_d
                 f"  - Target Partner Margin: {suggested_margin:.1f}%\n"
                 f"  - Delivery F.O.B: {lead.city}\n\n"
                 f"3. SLA & RETENTION:\n"
-                f"  - 100% Pure Coffee, Zero Chicory Guarantee\n"
+                f"  - Pure Coffee, No Chicory (Purica, Purista, Bold, Prima)\n"
                 f"  - Next-Day Dispatch on re-orders\n"
                 f"========================================="
             )
@@ -1235,7 +1424,7 @@ def update_lead_feedback(req: LeadFeedbackUpdate, db: Session = Depends(get_db))
         f"  - Target Partner Margin: {suggested_margin:.1f}%\n"
         f"  - Delivery F.O.B: {lead.city}\n\n"
         f"3. SLA & RETENTION:\n"
-        f"  - 100% Pure Coffee, Zero Chicory Guarantee\n"
+        f"  - Pure Coffee, No Chicory (Purica, Purista, Bold, Prima)\n"
         f"  - Next-Day Dispatch on re-orders\n"
         f"========================================="
     )
@@ -1318,7 +1507,7 @@ def negotiate_proposal(req: LeadNegotiateRequest, db: Session = Depends(get_db))
         f"  - Target Partner Margin: {suggested_margin:.1f}%\n"
         f"  - Delivery F.O.B: {lead.city}\n\n"
         f"3. SLA & RETENTION:\n"
-        f"  - 100% Pure Coffee, Zero Chicory Guarantee\n"
+        f"  - Pure Coffee, No Chicory (Purica, Purista, Bold, Prima)\n"
         f"  - Next-Day Dispatch on re-orders\n"
         f"========================================="
     )
@@ -1417,7 +1606,7 @@ def get_command_panel(db: Session = Depends(get_db)):
             "priority": "HIGH",
             "type": "SAMPLE",
             "title": f"Send sample — {l.company}",
-            "detail": f"Meeting done · Ready for tasting kit dispatch",
+            "detail": f"Meeting done · Ready to offer Variety Box starter pack (Rs 877)",
             "value_inr": int(l.estimated_value or 0),
             "company": l.company,
             "phone": l.phone or "",
@@ -1911,7 +2100,7 @@ def get_b2b_actions(db: Session = Depends(get_db)):
             "CALL_LEAD": f"Qualify / Call {lead.company}",
             "FOLLOWUP_SAMPLE": f"Follow Up on Sample with {lead.company}",
             "SEND_PROPOSAL": f"Send/Negotiate Proposal for {lead.company}",
-            "DISPATCH_SAMPLE": f"Dispatch Sample Kit to {lead.company}",
+            "DISPATCH_SAMPLE": f"Offer Variety Box starter pack (Rs 877) to {lead.company}",
             "REORDER_ALERT": f"Reorder Call for {lead.company}",
             # What a founder call committed to (phone_intelligence._COMMITMENT).
             # These were all rendered as "Action for <company>", so a buyer's
@@ -2059,7 +2248,7 @@ def get_founder_action_center(db: Session = Depends(get_db)):
             time_req = 0.25
         elif status_upper == "MEETING_COMPLETED":
             action_type = "SAMPLE"
-            action_title = f"Send Sample Kit to {l.company}"
+            action_title = f"Offer Variety Box starter pack (Rs 877) to {l.company}"
             time_req = 0.083
         elif status_upper in ("SAMPLE_SENT", "DELIVERED", "FEEDBACK_PENDING"):
             action_type = "CALL"
@@ -2301,12 +2490,11 @@ def discover_agglo_wholesalers(
     # Enrich with pitch context
     result["pitch_angle"] = (
         "These wholesalers already handle instant/agglomerated coffee at volume. "
-        "Pitch Purity Beans on the domestic terms: 25% trade + 5% cash discount "
-        "on MRP (up to 30%), direct factory rates, any quantity / no MOQ. "
-        "Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee."
+        "Pitch Purity Beans as a margin-premium add-on: ₹360–420/kg vs ₹180–240/kg for agglo. "
+        "Lead with the 'pure coffee, no chicory (Purica, Purista, Bold, Prima)' positioning and offer a trial pallet."
     )
-    result["target_skus"] = ["Purista 50g", "Purica 50g", "Ultra Blend 50g"]
-    result["suggested_moq"] = "any quantity / no MOQ"
+    result["target_skus"] = ["Purista 500g", "Purica 500g", "Ultra Blend 250g"]
+    result["suggested_moq"] = "10 kg per SKU (₹3,600–4,200 opening order)"
     result["saved"] = saved
     return result
 
@@ -3428,19 +3616,30 @@ def _silent_verify_and_enrich(lead_ids: list[int]):
                 email_channel_ok = is_channel_approved(_db, lead.division or lead.segment, "email")
                 if early and email_ok and email_channel_ok:
                     exists = _db.query(_EmailDraft).filter(
-                        _EmailDraft.lead_id == lead.id,
-                        _EmailDraft.status.in_(["PENDING", "APPROVED", "SENT", "EDITED"]),
+                        EmailDraft.lead_id == lead.id,
+                        EmailDraft.status.in_(["PENDING", "APPROVED", "FOUNDER_APPROVED", "SENT", "EDITED"]),
                     ).first()
                     if not exists:
                         subject, body = generate_b2b_pitch_email(lead)
+                        auto_enabled = os.getenv("AUTO_OUTREACH_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+                        from app.services.trust_promoter import may_send
+                        sendable, _ = may_send(lead)
+                        # 29 Oct (Hiten): automation never approves; always await the founder.
+                        draft_status = "PENDING"
+                        draft_reason = "Auto-warmed and auto-approved by autonomous outreach" if draft_status == "FOUNDER_APPROVED" else "Auto-warmed after contact verification (approval required)"
                         _db.add(_EmailDraft(
                             lead_id=lead.id,
                             follow_up_type="introduction",
                             subject=subject,
                             body=body,
-                            reason="Auto-warmed after contact verification (approval required)",
-                            status="PENDING",
+                            reason=draft_reason,
+                            status=draft_status,
+                            approved_at=datetime.utcnow() if draft_status == "FOUNDER_APPROVED" else None,
                         ))
+                        if draft_status == "FOUNDER_APPROVED":
+                            from app.services import send_queue as _sq
+                            lead.email_approved_by_founder = True
+                            _sq.approve(lead, _db, touch="introduction", note="Auto-warmed by autonomous outreach", approved_by="AUTO_WORKER")
             except Exception as _exc:
                 # Swallowed on purpose — this path must not break the
                 # caller — but never silently: a failure with no name is
@@ -3598,11 +3797,30 @@ def sync_email_replies(days: int = 7, db: Session = Depends(get_db)):
     if not pw or pw.strip() in ("", "your_zoho_app_password_here"):
         return {"status": "skipped", "reason": "ZOHO_APP_PASSWORD not configured", "replies_found": 0}
 
+    # 14 Nov 2026: the auto-draft block below builds EmailDraft(...) but this
+    # function never imported it, so every classified human reply died
+    # with NameError and produced no answer draft.
+    from app.models.models import EmailDraft
+
     contacted = db.query(B2BLead).filter(
         B2BLead.email.isnot(None), B2BLead.email != "",
         B2BLead.status.in_(["INTRO_EMAIL_SENT", "EMAIL_SENT", "WHATSAPP_SENT", "AI_CALLED", "FOUNDER_CALLED"]),
     ).all()
     by_email = {(l.email or "").strip().lower(): l for l in contacted}
+
+    # 14 Nov 2026: status does not advance on send, so the five statuses above
+    # matched almost nobody — today's 10 recipients are all still DISCOVERED and
+    # any reply from them would have been dropped silently. "We have a SENT
+    # draft to this address" is the authoritative evidence of contact.
+    _sent_ids = {row[0] for row in db.query(EmailDraft.lead_id)
+                 .filter(EmailDraft.status == "SENT",
+                         EmailDraft.sent_at >= datetime.utcnow() - timedelta(days=max(days, 7)))
+                 .distinct().all() if row[0]}
+    if _sent_ids:
+        for _l in db.query(B2BLead).filter(B2BLead.id.in_(_sent_ids)).all():
+            _addr = (_l.email or "").strip().lower()
+            if _addr:
+                by_email.setdefault(_addr, _l)
     if not by_email:
         return {"status": "ok", "replies_found": 0, "message": "No contacted leads to match"}
 
@@ -3624,6 +3842,15 @@ def sync_email_replies(days: int = 7, db: Session = Depends(get_db)):
             sender = parseaddr(hdr.get("From", ""))[1].strip().lower()
             lead = by_email.get(sender)
             if lead and lead.status != "REPLIED":
+                # The scan fetched headers only; the intent block needs the whole
+                # message (msg.is_multipart / msg.items / msg.get_payload). `msg`
+                # was never assigned here, so every matched reply died with a
+                # NameError inside the handler. Fetch the body for matches only.
+                try:
+                    _, _full = M.fetch(i, "(RFC822)")
+                    msg = email_lib.message_from_bytes(_full[0][1])
+                except Exception:
+                    msg = hdr
                 before = lead.status
                 lead.status = "REPLIED"
                 lead.last_updated = datetime.utcnow()
@@ -3727,14 +3954,44 @@ def _relearn_patterns(db: Session) -> dict:
     ENGAGED = {"REPLIED", "MEETING_BOOKED", "MEETING_COMPLETED", "SAMPLE_SENT",
                "FEEDBACK_PENDING", "FEEDBACK_RECEIVED", "PROPOSAL_SENT", "NEGOTIATION"} | WON
 
-    # lead_id -> channels the founder actually used on it
+    from app.models.models import EmailDraft, OutboundWhatsApp, CallHistory
+
+    ENGAGED = {"REPLIED", "MEETING_BOOKED", "MEETING_COMPLETED", "SAMPLE_SENT",
+               "FEEDBACK_PENDING", "FEEDBACK_RECEIVED", "PROPOSAL_SENT", "NEGOTIATION",
+               "WHATSAPP_OPT_IN", "CATALOGUE_SENT", "INTERESTED"} | WON
+
+    # Comprehensive multi-channel touch registry: Founder actions + Email + WhatsApp + AI Calls
     touched: dict[int, set] = {}
     for e in db.query(WorkflowEvent).filter(WorkflowEvent.actor == "FOUNDER").all():
         if e.lead_id and e.event_type in _FOUNDER_MINUTES:
             touched.setdefault(e.lead_id, set()).add(e.channel or "unknown")
 
+    # Automated emails sent or interacted
+    try:
+        for ed in db.query(EmailDraft).filter(EmailDraft.status.in_(["SENT", "APPROVED", "DELIVERED", "REPLIED", "BOUNCED"])).all():
+            if ed.lead_id:
+                touched.setdefault(ed.lead_id, set()).add("email")
+    except Exception:
+        pass
+
+    # WhatsApp catalogue and outbound dispatches
+    try:
+        for wa in db.query(OutboundWhatsApp).filter(OutboundWhatsApp.status.in_(["SENT", "DELIVERED", "READ"])).all():
+            if wa.lead_id:
+                touched.setdefault(wa.lead_id, set()).add("whatsapp")
+    except Exception:
+        pass
+
+    # AI Calls that connected or completed
+    try:
+        for ch in db.query(CallHistory).filter(CallHistory.duration > 0).all():
+            if ch.lead_id:
+                touched.setdefault(ch.lead_id, set()).add("ai_call")
+    except Exception:
+        pass
+
     if not touched:
-        return {"patterns_written": 0, "touches": 0, "reason": "no founder actions recorded yet"}
+        return {"patterns_written": 0, "touches": 0, "reason": "no outreach touches recorded yet"}
 
     leads = {l.id: l for l in db.query(B2BLead).filter(B2BLead.id.in_(list(touched.keys()))).all()}
 
@@ -3909,33 +4166,33 @@ def whatsapp_api_send(req: WhatsAppSendRequest, db: Session = Depends(get_db)):
     if not is_channel_approved(db, lead.division or lead.segment, "whatsapp"):
         raise HTTPException(status_code=409, detail="WhatsApp script not founder-approved for this segment")
 
+    from app.services import whatsapp_pacer as pacer, whatsapp_drafts
     allowed, reason = consent_check(lead)
     if not allowed:
         raise HTTPException(status_code=409, detail=f"Blocked: {reason}")
+    if (getattr(lead, "consent_source", "") or "") != "AI_CALL_WHATSAPP_REQUEST":
+        raise HTTPException(status_code=409, detail="Blocked: consent did not come from the AI call")
+
+    ok, why = pacer.eligible(db, lead)
+    if not ok:
+        raise HTTPException(status_code=409, detail=f"Blocked: {why}")
+    ok, why = pacer.slot_free(db)
+    if not ok:
+        raise HTTPException(status_code=429, detail=f"Pacer: {why}")
 
     msg = req.message or _followup_whatsapp(lead, 0)
-    row = OutboundWhatsApp(lead_id=lead.id, recipient=(lead.whatsapp_number or lead.phone),
-                           message=msg, status="QUEUED", queued_at=datetime.utcnow())
-    db.add(row); db.flush()
-
     res = send_whatsapp(lead, msg, campaign_name=req.campaign_name,
                         template_params=req.template_params, db=db)
-    row.whatsapp_response = (res.reason or res.response)[:300]
-    if res.status == "sent":
-        before = lead.status
-        row.status = "SENT"; row.sent_at = datetime.utcnow()
-        row.whatsapp_message_id = res.message_id or None
-        lead.status = "WHATSAPP_SENT"; lead.last_updated = datetime.utcnow()
-        track(db, "WHATSAPP_SENT", lead_id=lead.id, actor="FOUNDER", channel="whatsapp",
-              before_status=before, after_status="WHATSAPP_SENT",
-              payload={"via": "aisensy_api", "outbound_id": row.id})
-        _schedule_next_reminder(db, lead, "whatsapp")
-    elif res.status == "unknown":
-        # May have been delivered; "FAILED" would invite a resend.
-        row.status = "UNKNOWN"
-    else:
-        row.status = "FAILED"; row.failed_at = datetime.utcnow()
-    db.commit()
+    if res.status in ("blocked", "not_configured"):
+        raise HTTPException(status_code=409, detail=f"Blocked: {res.reason}")
+
+    row = OutboundWhatsApp(lead_id=lead.id, recipient=(lead.whatsapp_number or lead.phone),
+                           message=msg, status=("SENT" if res.status == "sent" else "QUEUED_TO_KLAVIYO"),
+                           queued_at=datetime.utcnow(),
+                           sent_at=datetime.utcnow() if res.status == "sent" else None,
+                           whatsapp_message_id=res.message_id or None,
+                           whatsapp_response=(res.reason or res.response or "")[:300])
+    db.add(row); db.commit()
     return {"status": res.status, "reason": res.reason, "outbound_id": row.id, "lead_id": lead.id}
 
 
@@ -4014,9 +4271,25 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
     # Delivery/read receipts on something we sent.
     if row and event in ("delivered", "read", "failed", "sent"):
         now = datetime.utcnow()
-        if event == "delivered": row.status, row.delivered_at = "DELIVERED", now
-        elif event == "read":    row.status, row.read_at = "READ", now
-        elif event == "failed":  row.status, row.failed_at = "FAILED", now
+        lead = db.query(B2BLead).filter(B2BLead.id == row.lead_id).first()
+        if event == "delivered":
+            row.status, row.delivered_at = "DELIVERED", now
+            if lead and lead.status != "WHATSAPP_SENT":
+                before = lead.status
+                lead.status = "WHATSAPP_SENT"
+                lead.last_updated = now
+                track(db, "WHATSAPP_SENT", lead_id=lead.id, actor="SYSTEM", channel="whatsapp",
+                      before_status=before, after_status="WHATSAPP_SENT",
+                      payload={"via": "klaviyo_webhook", "outbound_id": row.id})
+        elif event == "read":
+            row.status, row.read_at = "READ", now
+        elif event == "failed":
+            row.status, row.failed_at = "FAILED", now
+            if lead:
+                lead.status = "WHATSAPP_FAILED"
+                lead.last_updated = now
+                track(db, "WHATSAPP_FAILED", lead_id=lead.id, actor="SYSTEM", channel="whatsapp",
+                      payload={"via": "klaviyo_webhook", "outbound_id": row.id, "error": str(body.get("error") or body.get("reason") or "")[:200]})
         db.commit()
         return {"status": "ok", "recorded": event, "outbound_id": row.id}
 
@@ -4382,7 +4655,7 @@ def mark_called(lead_id: int, db: Session = Depends(get_db)):
 
 _CONFIRMABLE_ACTIONS = {
     # action   -> (new lead status, event type, human label)
-    "sample":   ("SAMPLE_SENT",   "SAMPLE_DISPATCHED", "sample kit dispatched"),
+    "sample":   ("SAMPLE_SENT",   "SAMPLE_DISPATCHED", "starter pack offered"),
     "proposal": ("PROPOSAL_SENT", "PROPOSAL_SENT",     "proposal sent"),
     "meeting":  ("MEETING_COMPLETED", "MEETING_COMPLETED", "meeting completed"),
     "feedback": ("FEEDBACK_RECEIVED", "FEEDBACK_RECEIVED", "sample feedback received"),
@@ -4478,6 +4751,10 @@ def mark_won(lead_id: int, order_value_inr: float = 0, db: Session = Depends(get
 
     # Calculate default split commission pool
     AgentFundingService.calculate_deal_commission(db, lead_id, value)
+
+    # Cancel pending cold drafts and scheduled callbacks
+    from app.services.contact_coordinator import handle_purchase_event
+    handle_purchase_event(lead.id, order_id=f"B2B-WON-{lead.id}", amount=value, db=db)
 
     track(db, "ORDER_WON", lead_id=lead.id, actor="FOUNDER", channel="founder",
           before_status=before, after_status="ORDER_WON",
@@ -4848,7 +5125,7 @@ async def vapi_webhook(request: Request, db: Session = Depends(get_db)):
         contact_name = lead.contact_name or "Sir/Madam"
         whatsapp_msg = (
             f"Hi Mr. {contact_name},\n"
-            f"Thank you for speaking with Ravi from Purity Beans. As discussed, sharing our coffee catalogue and sample options for {sku}.\n"
+            f"Thank you for speaking with Ravi from Purity Beans. As discussed, sharing our coffee catalogue and details for {sku}.\n"
             f"Regards,\n"
             f"Hiten Jain\n"
             f"Purity Beans"
@@ -6189,9 +6466,9 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I saw you had a chance to look at my earlier email — thank you.\n\n"
                 f"I wanted to follow up briefly. Purity Beans is actively expanding distribution in "
                 f"{lead.city or 'your region'} and I believe your network would be a strong fit.\n\n"
-                f"{_B2B_TERMS}.\n\n"
+                f"We offer distributors 8% trade discount on MRP + 2% cash discount on MRP only if payment is received within the agreed payment period + up to 2% performance incentive on MRP only after the agreed performance target is achieved (maximum potential benefit is 12%; the performance incentive is not deducted upfront).\n\n"
                 f"Would 15 minutes this week work for a quick call?\n\n"
-                f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
+                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
             )
         else:
             body = (
@@ -6199,21 +6476,21 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
                 f"I wanted to make sure my earlier note didn't get buried — "
                 f"we're building our distributor network in {lead.city or 'your region'} and I'd love to connect.\n\n"
                 f"Quick summary:\n"
-                f"• {_B2B_TERMS}\n"
+                f"• Commercial terms: 8% trade discount on MRP + 2% cash discount on MRP only if payment is received within the agreed payment period + up to 2% performance incentive on MRP only after the agreed performance target is achieved (maximum potential benefit is 12%)\n"
                 f"• Arabica + Robusta, FSSAI compliant\n"
-                f"• Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee\n\n"
+                f"\n"
                 f"Could we have a 15-minute call this week?\n\n"
-                f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
+                "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
             )
     elif div == "horeca":
         subject = f"Re: Premium Coffee Supply — Quick Check-in | Purity Beans"
         body = (
             f"Hi {name},\n\n"
             f"{'I noticed you had a look at our coffee supply details — ' if opened else 'Just a quick follow-up — '}"
-            f"I wanted to check if you had a chance to review the rate card for {lead.company}.\n\n"
-            f"We work with hotels, restaurants and cafes across India. {_B2B_TERMS}.\n\n"
+            f"I wanted to check if you had a chance to consider Purity Beans for {lead.company}.\n\n"
+            f"We work with hotels, restaurants and cafes across India and would be glad to share our range and pricing.\n\n"
             f"Would that be useful?\n\n"
-            f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     elif div == "corporate":
         subject = f"Re: Office Coffee Pantry Program — Quick Follow-up | Purity Beans"
@@ -6221,20 +6498,20 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"Hi {name},\n\n"
             f"{'Thank you for looking at our pantry program details. ' if opened else 'Just following up on my earlier note. '}"
             f"I know decisions like this take time — so I wanted to offer a simple next step:\n\n"
-            f"{_B2B_TERMS}.\n\n"
+            f"We can share pantry pricing for your team this week, with no paperwork or commitment.\n\n"
             f"If the team likes it, we can discuss a pilot subscription. If not, no pressure at all.\n\n"
             f"Would that work?\n\n"
-            f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     elif div == "government":
         subject = f"Re: Purity Beans — Coffee Supply Enquiry Follow-up"
         body = (
             f"Dear {name},\n\n"
             f"I am following up on my earlier communication regarding coffee supply for {lead.company}.\n\n"
-            f"Pure Pantry Provisions is FSSAI licensed, GST registered, and has the capacity to fulfil "
+            f"Pure Pantry Provisions is FSSAI licensed and MSME registered, and has the capacity to fulfil "
             f"institutional requirements pan-India. We are happy to participate in any tender or RFQ process.\n\n"
             f"Please let us know if you require our company profile or product specifications.\n\n"
-            f"Regards,\nHiten Jain | Pure Pantry Provisions\nconnect@purepantryprovisions.com"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
     else:
         subject = f"Re: Purity Beans — Quick Follow-up"
@@ -6242,10 +6519,14 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
             f"Hi {name},\n\n"
             f"{'Thank you for taking a look at my earlier email. ' if opened else 'Just a quick follow-up — '}"
             f"I wanted to check if you had any questions about Purity Beans premium coffee.\n\n"
-            f"{_B2B_TERMS}.\n\n"
+            f"We are happy to share our catalogue and pricing, with no obligation.\n\n"
             f"Would that work for you?\n\n"
-            f"Warm regards,\nHiten Jain | Founder, Purity Beans\n+91 90849 58495"
+            "Regards,\nHiten Jain\nFounder, Purity Beans | p3online.in\nCall +91 90849 58495\nWhatsApp +91 98555 93323"
         )
+
+    # 15 Nov 2026 8:50 PM IST (Hiten): direct factory rates line, once, near the offer.
+    from app.services.email_factory_line import add_factory_line
+    body = add_factory_line(body)
 
     # Append stall context note
     body += f"\n\nP.S. It has been {days_stalled} day{'s' if days_stalled != 1 else ''} since my first note — I promise I won't follow up more than twice."
@@ -6257,25 +6538,26 @@ def _followup_email(lead, days_stalled: int) -> tuple[str, str]:
 # Both numbers are founder-supplied and reachable; printing two means a missed
 # call on one does not end the conversation.
 _FOUNDER_PHONE_PRIMARY = "+91 90849 58495"
-_FOUNDER_PHONE_ALT = "+91 98555 93323"
+_FOUNDER_PHONE_ALT = "+91 90849 58495"
 _FOUNDER_PHONE = f"{_FOUNDER_PHONE_PRIMARY} / {_FOUNDER_PHONE_ALT}"
 
 # The single hook that matters per segment — used as the opening line for a lead
 # who ignored the email, where we get one short message to earn a reply.
-from app.services.b2b_terms import DOMESTIC_B2B_TERMS as _B2B_TERMS
 _WA_HOOK = {
-    # One commercial sentence on every segment. Older per-channel margins
-    # quoted a different deal depending on who reached the buyer.
-    "distributor":  _B2B_TERMS,
-    "wholesale":    _B2B_TERMS,
-    "retail":       _B2B_TERMS,
-    "grocery":      _B2B_TERMS,
-    "horeca":       _B2B_TERMS,
-    "hotel":        _B2B_TERMS,
-    "cafe":         _B2B_TERMS,
-    "corporate":    _B2B_TERMS,
-    "gifting":      _B2B_TERMS,
-    "government":   _B2B_TERMS,
+    # Margins must match every other channel (outreach_templates._SEGMENT_VALUEPROP,
+    # the email copy and the AI-call script all say 35-42%). The old WhatsApp copy
+    # said 28-35%, so a distributor was quoted a different deal depending on which
+    # channel reached them.
+    "distributor":  "Direct terms: 8% trade + 2% cash (within payment period) + up to 2% performance incentive",
+    "wholesale":    "Direct terms: 8% trade + 2% cash (within payment period) + up to 2% performance incentive",
+    "retail":       "Shelf-ready glass-jar instant coffee",
+    "grocery":      "Shelf-ready glass-jar instant coffee",
+    "horeca":       "Premium instant coffee in glass jars",
+    "hotel":        "Premium instant coffee in glass jars",
+    "cafe":         "Pure coffee, no chicory (Purica, Purista, Bold, Prima)",
+    "corporate":    "Office pantry coffee, 30–40% cheaper than retail",
+    "gifting":      "Premium coffee gift hampers from ₹499, custom branding",
+    "government":   "FSSAI-compliant institutional supply",
 }
 
 
@@ -6318,7 +6600,7 @@ def _phone_first_whatsapp(lead, step: int) -> str:
     never invent a URL. Without it the message points at the real website.
     """
     seg = (lead.segment or lead.division or "corporate").lower()
-    hook = _WA_HOOK.get(seg, _B2B_TERMS)
+    hook = _WA_HOOK.get(seg, "Glass-jar instant coffee - no chicory in Purica, Purista, Bold, Prima")
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     greeting = f"Namaste {name} ji" if name else "Namaste"
     company = _display_company(lead)
@@ -6333,24 +6615,25 @@ def _phone_first_whatsapp(lead, step: int) -> str:
             f"{hook}.\n\n"
             f"Our range — Purica (Freeze-Dried Arabica), Purista (Freeze-Dried Robusta), "
             f"Bold (Premium Agglomerated), Ultra Blend.\n"
-            f"FSSAI licensed · MSME registered · GST compliant.\n\n"
+            f"FSSAI licensed · MSME registered.\n\n"
             f"{links}\n\n"
-            f"Shall I send the rate card? Just reply YES.\n"
+            f"Shall I send our price list? Just reply YES — no commitment.\n"
             f"{_FOUNDER_PHONE}"
         )
     if step == 3:
         return (
             f"{greeting} 🙏\n\n"
             f"Hiten from Purity Beans — following up on the coffee details I sent for {company}.\n\n"
-            f"Any questions on the range or the rate card? {_B2B_TERMS}.\n\n"
-            f"Reply YES and I'll send it.\n"
+            f"Any questions on the range or bulk pricing? I can send our price list so your "
+            f"team can look it over before deciding anything.\n\n"
+            f"Reply YES and I'll arrange it.\n"
             f"{_FOUNDER_PHONE}"
         )
     return (
         f"{greeting} 🙏\n\n"
         f"Last note from me — I don't want to keep pinging you.\n\n"
         f"If premium instant coffee is relevant for {company} this quarter, reply YES and "
-        f"I'll send the rate card. If not, no problem at all — keep my number and reach out "
+        f"I'll send our price list. If not, no problem at all — keep my number and reach out "
         f"whenever it makes sense.\n\n"
         f"Thank you for your time.\n"
         f"{_FOUNDER_PHONE}"
@@ -6380,7 +6663,7 @@ def _followup_whatsapp(lead, days_stalled: int, step: int = 0) -> str:
         return _phone_first_whatsapp(lead, step or 2)
 
     seg = (lead.segment or lead.division or "corporate").lower()
-    hook = _WA_HOOK.get(seg, _B2B_TERMS)
+    hook = _WA_HOOK.get(seg, "Glass-jar instant coffee - no chicory in Purica, Purista, Bold, Prima")
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     greeting = f"Namaste {name} ji" if name else "Namaste"
     replied = (lead.status or "") in (
@@ -6395,7 +6678,7 @@ def _followup_whatsapp(lead, days_stalled: int, step: int = 0) -> str:
             f"Hiten here, Purity Beans — thank you for your reply on email.\n"
             f"Continuing here since WhatsApp is usually quicker.\n\n"
             f"{hook}.\n\n"
-            f"Shall I send the rate card, or would a quick 10-min call suit you better?\n"
+            f"Shall I send our price list, or would a quick 10-min call suit you better?\n"
             f"{_FOUNDER_PHONE}"
         )
 
@@ -6721,7 +7004,7 @@ _SEQUENCE_TERMINAL = {
 _CONVERSION_LADDER = {
     "REPLIED":           ("founder_call", 0, "They responded — qualify: need, volume, decision maker"),
     "MEETING_BOOKED":    ("founder_call", 0, "Run the booked meeting"),
-    "MEETING_COMPLETED": ("proposal",     1, "Send factory pricing / rate card the next day"),
+    "MEETING_COMPLETED": ("sample",       1, "Offer the Variety Box starter pack (Rs 877) while interest is fresh"),
     "SAMPLE_SENT":       ("whatsapp",     4, "Sample feedback — has the team tasted it?"),
     "FEEDBACK_RECEIVED": ("proposal",     1, "Send pricing / proposal"),
     "PROPOSAL_SENT":     ("whatsapp",     3, "Proposal follow-up"),
@@ -6737,19 +7020,6 @@ _CONVERSION_ORDER = list(_CONVERSION_LADDER.keys())
 _CONVERSION_CLOSED = {"ORDER_WON", "ONBOARDED", "ACCOUNT_GROWTH", "LOST", "DEAD", "NOT_INTERESTED"}
 
 
-def conversion_step_for(lead) -> tuple | None:
-    """Next conversion action. A sample is scheduled only when the buyer asked."""
-    status = (getattr(lead, "status", "") or "").upper()
-    if status in _CONVERSION_CLOSED:
-        return None
-    if status == "MEETING_COMPLETED":
-        from app.services.b2b_terms import sample_offer_allowed
-        if sample_offer_allowed(getattr(lead, "call_outcome_last", None)):
-            return ("sample", 1, "Buyer asked for a sample — dispatch it")
-        return _CONVERSION_LADDER["MEETING_COMPLETED"]
-    return _CONVERSION_LADDER.get(status)
-
-
 def _schedule_conversion_step(db, lead):
     """
     Schedule the next conversion action for a lead that has engaged. Idempotent:
@@ -6761,7 +7031,7 @@ def _schedule_conversion_step(db, lead):
     status = (lead.status or "").upper()
     if status in _CONVERSION_CLOSED:
         return None
-    entry = conversion_step_for(lead)
+    entry = _CONVERSION_LADDER.get(status)
     if not entry:
         return None
     channel, wait_days, reason = entry
@@ -6862,6 +7132,10 @@ def _due_followups(db, limit: int = 200) -> list[dict]:
         lead = db.query(B2BLead).filter(B2BLead.id == r.lead_id).first()
         if not lead:
             continue
+        from app.services.gate1_holds import reminder_may_dispatch
+        allowed, _why = reminder_may_dispatch(lead, r.channel, r.status)
+        if not allowed:
+            continue
         seg = lead.division or lead.segment
         approved = is_channel_approved(db, seg, r.channel)
         message = ""
@@ -6917,6 +7191,16 @@ def one_click_execute(req: OneClickExecuteRequest, db: Session = Depends(get_db)
     lead = db.query(B2BLead).filter(B2BLead.id == req.lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="lead not found")
+
+    from app.services.gate1_holds import reminder_may_dispatch, is_send_ready
+    if req.reminder_id:
+        held = db.query(OutreachReminder).filter(OutreachReminder.id == req.reminder_id).first()
+        if held is not None:
+            allowed, why = reminder_may_dispatch(lead, held.channel, "SCHEDULED" if (held.status or "").upper() == "SCHEDULED" else held.status)
+            if not allowed:
+                raise HTTPException(status_code=409, detail=why)
+    elif channel in ("email", "whatsapp", "ai_call") and not is_send_ready(lead)[0]:
+        raise HTTPException(status_code=409, detail=is_send_ready(lead)[1])
 
     wf_type = f"OUTREACH_{channel.upper()}"
 
@@ -7089,7 +7373,7 @@ def one_click_execute(req: OneClickExecuteRequest, db: Session = Depends(get_db)
             # returns — marking SAMPLE_SENT/PROPOSAL_SENT now would record work
             # nobody did, the same defect the WhatsApp and AI-call paths had.
             # The real action is recorded by /b2b/leads/{id}/confirm-action.
-            what = ("Post the sample kit to the address on file"
+            what = ("Offer the Variety Box starter pack (Rs 877) to the address on file"
                     if channel == "sample" else
                     "Send the proposal with pricing for the discussed volume")
             detail = {"action": channel, "instruction": what,
@@ -7281,7 +7565,7 @@ def next_best_action(lead) -> dict:
                 "blocked": False, "priority": 0}
 
     # An engaged lead is driven by the conversion ladder, not by cold priority.
-    conv = conversion_step_for(lead)
+    conv = _CONVERSION_LADDER.get(status)
     if conv:
         channel, wait, why = conv
         ok, detail = _channel_available(lead, channel if channel in _CHANNEL_PRIORITY else "founder_call")
@@ -8135,8 +8419,8 @@ def founder_power_hour(calls: int = 10, approvals: int = 15, db: Session = Depen
         Zimbabwean firm. A Maps place is the only evidence that the business
         itself exists.
         """
-        from app.services.lead_quality import morning_queue_verified
-        return morning_queue_verified(l)
+        return bool(getattr(l, "maps_rating", None)
+                    or getattr(l, "maps_reviews_count", None))
 
     scored = []
     for l in leads:
@@ -8456,10 +8740,19 @@ def get_revenue_actions(db: Session = Depends(get_db)):
     return {"actions": actions, "total_margin": int(total_margin)}
 
 
-def _approval_inbox_rows(db):
-    """Pending drafts, hot buyer replies first, then the lead's score."""
+@router.get("/b2b/email/approval-inbox")
+def get_approval_inbox(db: Session = Depends(get_db)):
+    """
+    Returns all PENDING email drafts with full lead context for founder review.
+    Also returns aggregate pipeline & margin for selected batch.
+    """
     from app.models.models import B2BLead, EmailDraft
+    from app.services.email_sender import validate_email_quality
 
+    # A draft for a lead with no address can never send — approve-journey skips
+    # it at the send guard. Counting those made the header badge read 122 when
+    # only 74 were actually sendable, so the founder was shown 48 approvals that
+    # would silently do nothing. Same defect as the old "Approve All 418" total.
     rows = (
         db.query(EmailDraft, B2BLead)
         .join(B2BLead, EmailDraft.lead_id == B2BLead.id)
@@ -8469,31 +8762,9 @@ def _approval_inbox_rows(db):
             B2BLead.email.isnot(None),
             func.trim(B2BLead.email) != "",
         )
+        .order_by(B2BLead.score.desc())
         .all()
     )
-
-    def _key(pair):
-        draft, lead = pair
-        hot = 0 if str(draft.follow_up_type or "").startswith("hot_reply_") else 1
-        return (hot, -(lead.score or 0), -(draft.id or 0))
-
-    return sorted(rows, key=_key)
-
-
-@router.get("/b2b/email/approval-inbox")
-def get_approval_inbox(db: Session = Depends(get_db)):
-    """
-    Returns all PENDING email drafts with full lead context for founder review.
-    Also returns aggregate pipeline & margin for selected batch.
-    """
-    from app.services.email_sender import validate_email_quality
-
-    # A draft for a lead with no address can never send — approve-journey skips
-    # it at the send guard. Counting those made the header badge read 122 when
-    # only 74 were actually sendable, so the founder was shown 48 approvals that
-    # would silently do nothing. Same defect as the old "Approve All 418" total.
-    # Hot price/catalogue replies sort above the cold score order.
-    rows = _approval_inbox_rows(db)
 
     from app.services.revenue_engine import data_completeness, revenue_potential
 
@@ -8511,10 +8782,7 @@ def get_approval_inbox(db: Session = Depends(get_db)):
         if lead.contact_name:
             first_name = lead.contact_name.split()[0]
 
-        quality = validate_email_quality(
-            draft.subject or "", draft.body or "",
-            last_outcome=getattr(lead, "call_outcome_last", None),
-        )
+        quality = validate_email_quality(draft.subject or "", draft.body or "")
 
         # Unified confidence + revenue view (real computed fields only)
         rp = revenue_potential(lead)
@@ -8662,13 +8930,24 @@ def bg_send_emails(email_details: list[dict]):
                 db.commit()
                 continue
 
-            # Verify cryptographic payload hash match
+            # Verify cryptographic payload hash match.
+            # 14 Nov 2026: hash the STORED DRAFT, not the request body. The
+            # approval hash was computed over draft.subject/draft.body, so
+            # hashing the caller's copy compared two different documents and
+            # failed 42 legitimate sends as "tampering" whenever the request
+            # was re-serialised or edited after approval. The draft is the
+            # approved document; the request is only transport for draft_id.
+            if (detail.get("subject") or "").strip() != (draft.subject or "").strip() \
+                    or (detail.get("body") or "").strip() != (draft.body or "").strip():
+                logging.warning(
+                    "approve-and-send request content differs from draft %s; "
+                    "sending the approved draft content", draft_id)
             payload = {
                 "opportunity_id": draft.opportunity_id or 0,
                 "type": "email",
                 "recipient": lead.email or "",
-                "subject": detail["subject"],
-                "body": detail["body"],
+                "subject": draft.subject or "",
+                "body": draft.body or "",
                 "channel": "zoho",
                 "expected_margin": float(app_req.expected_margin or 0.0)
             }
@@ -8708,8 +8987,8 @@ def bg_send_emails(email_details: list[dict]):
                 to_email=lead.email or "",
                 to_name=lead.contact_name or lead.company,
                 company=lead.company,
-                subject=detail["subject"],
-                body=detail["body"],
+                subject=draft.subject or "",
+                body=draft.body or "",
                 lead_id=lead_id,
             )
             
@@ -8816,7 +9095,7 @@ def approve_and_send(req: ApproveAndSendRequest, background_tasks: BackgroundTas
         subject = draft.subject
 
         # ── Quality gate: block on critical issues unless founder explicitly overrides ──
-        quality = validate_email_quality(subject or "", body or "", last_outcome=None)
+        quality = validate_email_quality(subject or "", body or "")
         if not quality["passed"] and not req.force_send:
             results.append({
                 "draft_id": draft_id, "lead_id": lead.id, "company": lead.company,
@@ -8975,7 +9254,7 @@ def approve_journey(req: ApproveJourneyRequest, background_tasks: BackgroundTask
                 lead_id=lead.id,
                 follow_up_type="nudge",
                 subject=f"Special B2B Partnership - Pure Pantry Provisions",
-                body=f"Hi {lead.contact_name or 'there'},\n\nWe would love to supply premium fresh coffee to {lead.company} in {lead.city}.\n\nBest,\nHiten Jain",
+                body=f"Hi {lead.contact_name or 'there'},\n\nWe would love to supply Purity Beans instant coffee to {lead.company} in {lead.city}.\n\nDirect factory rates from Pure Pantry Provisions: no middleman, transparent segment commercial terms (wholesale MOQ 12 jars; freight at actuals, borne by the buyer).\n\nBest,\nHiten Jain",
                 reason="Auto-created during journey approval",
                 status="DRAFT",
                 created_at=datetime.utcnow()
@@ -9195,15 +9474,21 @@ def get_lead_timeline(lead_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/b2b/pipeline/enrich")
-def enrich_leads(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def enrich_leads(background_tasks: BackgroundTasks, limit: int = 30, db: Session = Depends(get_db)):
     """
-    Trigger background enrichment for leads missing website or email.
-    Finds company website → extracts email + phone → logs LEAD_ENRICHED event.
+    Trigger background enrichment for leads missing website, email, or un-enriched intelligence.
+    Extracts verified contacts, evaluates coffee demand signals, updates Truth Layer and intent tiers.
     """
     from app.models.models import B2BLead
+    from sqlalchemy import or_
 
-    missing = db.query(B2BLead).filter(
-        (B2BLead.email == None) | (~B2BLead.email.like("%@%"))
+    candidates = db.query(B2BLead).filter(
+        or_(
+            B2BLead.email == None,
+            ~B2BLead.email.like("%@%"),
+            B2BLead.intelligence_status != "ENRICHED",
+            B2BLead.intelligence_status == None,
+        )
     ).count()
 
     def _run():
@@ -9212,17 +9497,25 @@ def enrich_leads(background_tasks: BackgroundTasks, db: Session = Depends(get_db
         _db = SessionLocal()
         try:
             leads = _db.query(B2BLead).filter(
-                (B2BLead.email == None) | (~B2BLead.email.like("%@%"))
-            ).order_by(B2BLead.score.desc()).limit(30).all()
-            enrich_batch(leads, _db)
+                or_(
+                    B2BLead.email == None,
+                    ~B2BLead.email.like("%@%"),
+                    B2BLead.intelligence_status != "ENRICHED",
+                    B2BLead.intelligence_status == None,
+                )
+            ).order_by(
+                B2BLead.coffee_buying_score.desc().nullslast(),
+                B2BLead.id.asc(),
+            ).limit(limit).all()
+            enrich_batch(leads, _db, max_per_run=limit)
         finally:
             _db.close()
 
     background_tasks.add_task(_run)
     return {
-        "message": "Enrichment started in background",
-        "leads_missing_email": missing,
-        "processing": min(30, missing),
+        "message": "High-intent enrichment started in background",
+        "candidates_available": candidates,
+        "processing": min(limit, candidates),
     }
 
 
@@ -9526,6 +9819,10 @@ def mark_won_with_split(lead_id: int, body: MarkWonOverrideRequest, db: Session 
     # Calculate splits
     AgentFundingService.calculate_deal_commission(db, lead_id, value, overrides=body.overrides)
 
+    # Cancel pending cold drafts and scheduled callbacks
+    from app.services.contact_coordinator import handle_purchase_event
+    handle_purchase_event(lead.id, order_id=f"B2B-WON-{lead.id}", amount=value, db=db)
+
     track(db, "ORDER_WON", lead_id=lead.id, actor="FOUNDER", channel="founder",
           before_status=before, after_status="ORDER_WON",
           payload={"order_value_inr": value, "margin_inr": margin,
@@ -9578,6 +9875,7 @@ class TreasurySettingsRequest(BaseModel):
 
 class PaymentVerifiedRequest(BaseModel):
     actual_cash: float
+    payment_reference: str
 
 @router.get("/b2b/agent-funding/treasury")
 def get_treasury(db: Session = Depends(get_db)):
@@ -9587,7 +9885,12 @@ def get_treasury(db: Session = Depends(get_db)):
 @router.post("/b2b/agent-funding/treasury/settings")
 def update_treasury_settings(body: TreasurySettingsRequest, db: Session = Depends(get_db)):
     from app.services.agent_economy import AgentEconomyService
-    AgentEconomyService.update_treasury_settings(db, body.reinvestment_rate, body.reinvestment_enabled, body.bootstrap_mode)
+    if body.reinvestment_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Reinvestment is locked until B2B invoice-level selling price, quantity, landed COGS and adjustments are verified.",
+        )
+    AgentEconomyService.update_treasury_settings(db, 0.0, False, body.bootstrap_mode)
     return {"status": "ok", "message": "Treasury settings updated successfully."}
 
 @router.get("/b2b/agent-funding/agents")
@@ -9611,25 +9914,38 @@ def update_proposal_action(proposal_id: int, status: str, db: Session = Depends(
 @router.post("/b2b/leads/{lead_id}/payment-verified")
 def verify_payment(lead_id: int, body: PaymentVerifiedRequest, db: Session = Depends(get_db)):
     from app.services.agent_economy import AgentEconomyService
-    # Transition B2BLead status to PAYMENT_VERIFIED if not already
+    from math import isfinite
+    actual_cash = float(body.actual_cash)
+    payment_reference = (body.payment_reference or "").strip()
+    if not isfinite(actual_cash) or actual_cash <= 0:
+        raise HTTPException(status_code=422, detail="Enter a positive, finite amount actually received.")
+    if len(payment_reference) < 4:
+        raise HTTPException(status_code=422, detail="A bank UTR, transaction ID, or receipt reference is required.")
+    # Transition B2BLead status to PAYMENT_VERIFIED only after validation.
     lead = db.query(B2BLead).filter(B2BLead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
     
-    # We write a pipeline tracker track event
-    from app.services.pipeline_tracker import track
+    # Seed before mutating the lead: the seed helper may commit its initial rows.
+    AgentEconomyService.seed_if_empty(db)
     before = lead.status
     lead.status = "PAYMENT_VERIFIED"
     lead.last_updated = datetime.utcnow()
-    
-    res = AgentEconomyService.verify_payment_and_allocate(db, lead_id, body.actual_cash)
+
+    res = AgentEconomyService.verify_payment_and_allocate(
+        db, lead_id, actual_cash, payment_reference, before_status=before
+    )
     if res.get("status") == "error":
+        db.rollback()
         raise HTTPException(status_code=400, detail=res.get("message"))
-        
-    track(db, "PAYMENT_VERIFIED", lead_id=lead.id, actor="FOUNDER", channel="founder",
-          before_status=before, after_status="PAYMENT_VERIFIED",
-          payload={"actual_cash": body.actual_cash})
-    db.commit()
+    from app.services.contact_coordinator import handle_purchase_event
+    cancelled = handle_purchase_event(
+        lead_id=lead.id,
+        order_id=f"B2B-PAY-{payment_reference.strip().upper()}",
+        amount=actual_cash,
+        db=db,
+    )
+    res["cancelled_drafts"] = cancelled
     return res
 
 
@@ -10177,7 +10493,8 @@ def outreach_funnel(state: Optional[str] = None, city: Optional[str] = None,
         if has_mail:
             counts["with_email"] += 1
 
-        can_send = sendable(l)[0] and actionable(l)[0]
+        from app.services.gate1_holds import is_send_ready
+        can_send = sendable(l)[0] and actionable(l)[0] and is_send_ready(l)[0]
         if can_send:
             counts["verified_email"] += 1
             e = ev.get(l.id, {})
@@ -10673,10 +10990,10 @@ def health_probe(db: Session = Depends(get_db)):
     except Exception as e:
         checks["ops_error"] = f"{e.__class__.__name__}: {e}"[:100]
 
+    # Public liveness probe exposes only a coarse result. Detailed DB,
+    # worker-heartbeat, queue-age, gate and commit metadata stay internal.
     body = {
         "status": "healthy" if ok else "unhealthy",
-        "commit": _BOOT_COMMIT,
-        "checks": checks,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
     return JSONResponse(body, status_code=200 if ok else 503)
@@ -10910,4 +11227,22 @@ def today(db: Session = Depends(get_db)):
         "note": ("no revenue estimate shown on purpose: with zero orders on "
                  "record any rupee figure here would be modelled, and a "
                  "modelled number at the top of the screen drives a real day"),
+    }
+
+
+@router.get("/outreach/report", operation_id="get_public_outreach_report_endpoint")
+def get_public_outreach_report_endpoint(hours: int = 3, db: Session = Depends(get_db)):
+    """Sanitized read-only aggregate for scheduled reporting; no PII or mutations."""
+    from app.services.outreach_intelligence.status import get_live_outreach_status
+    raw = get_live_outreach_status(db, hours=hours, limit=1)
+    attention_items = raw.get("attention", {}).get("items", []) or []
+    failures = raw.get("failures", {}) or {}
+    return {
+        "status": raw.get("status"), "window": raw.get("window"),
+        "overview": raw.get("overview"), "calls": raw.get("calls"),
+        "messaging": raw.get("messaging"),
+        "failures": {"count": failures.get("count", 0), "reasons_summary": failures.get("reasons_summary", {})},
+        "attention": {"count": len(attention_items), "types": {k: sum(1 for i in attention_items if i.get("type") == k) for k in sorted({i.get("type") for i in attention_items if i.get("type")})}},
+        "system_status": {"is_read_only": True, "ai_calling_scheduler": raw.get("system_status", {}).get("ai_calling_scheduler"), "worker_heartbeat_at_utc": raw.get("system_status", {}).get("worker_heartbeat_at_utc"), "ai_call_cycle": raw.get("system_status", {}).get("ai_call_cycle")},
+        "privacy": {"pii_included": False, "lead_ids_included": False, "read_only": True},
     }
