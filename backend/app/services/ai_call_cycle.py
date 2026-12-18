@@ -300,6 +300,7 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
         # 7 Oct 2026: DISQUALIFIED (not a fit) / CLOSED_LOST / DO_NOT_CONTACT rows and
         # opted-out contacts never enter the dial queue (status alone used to be ignored).
         B2BLead.status.is_(None) | B2BLead.status.notin_(["DISQUALIFIED", "CLOSED_LOST", "DO_NOT_CONTACT"]),
+        B2BLead.outreach_stage.is_(None) | B2BLead.outreach_stage.notin_(["CLOSED_NO_FIT"]),
         B2BLead.contact_status.is_(None) | B2BLead.contact_status.notin_(["OPTED_OUT", "DO_NOT_CONTACT"]),
     )
 
@@ -410,6 +411,34 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
         wf_leads = []
     wf_ids = {l.id for l in wf_leads}
 
+    # 0b. 16 Dec 2026 (Hiten t925u "yes" + t926u "all", 9:17 PM IST): MORNING CALL LIST
+    # (config/morning_call_list.json, today's IST date, pushed from the evening learning log's
+    # "9:30 AM call order"). Right behind due lead-requested callbacks, ahead of catalogue / warm /
+    # new-lead / cold tiers; first dial of the day per lead only. Same base filter, voice / fabricated /
+    # 6-series checks and per-lead 2/day + gap as the other tiers; holds, founder-owned, named slots
+    # and non-standard scheduled retries are kept (call_intelligence/morning_call_list.py).
+    # Kill switch: AI_MORNING_CALL_LIST_ENABLED=0.
+    ml_leads = []
+    try:
+        from app.services.call_intelligence import morning_call_list as _mcl
+        if _mcl.enabled():
+            _ml_pick, _ml_skip = _mcl.select(db, base_dialable_filter, now=now)
+            for l in _ml_pick:
+                if l.id in explicit_ids or l.id in wf_ids:
+                    continue
+                if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
+                    _ml_skip.append((l.id, "not voice-dialable / fabricated / 6-series hold"))
+                    continue
+                _ml_cap = _fcp.daily_attempt_refusal(l, now=now, db=db)
+                if _ml_cap is not None:
+                    _ml_skip.append((l.id, "daily cap/gap: %s" % _ml_cap))
+                    continue
+                ml_leads.append(l)
+            _mcl.log_once([l.id for l in ml_leads], _ml_skip, now)
+    except Exception:  # noqa: BLE001 - this tier never breaks the rest of the queue
+        ml_leads = []
+    ml_ids = {l.id for l in ml_leads}
+
     # 1a. 3 Dec 2026 (Hiten t830u via B-B Conversion): catalogue follow-up calls.
     # Leads that already received the catalogue are called 3 days after delivery,
     # Mon-Sat 09:30-19:00 IST, unanswered -> later day + different time slot,
@@ -501,6 +530,8 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
                     continue
                 if l.id in explicit_ids or l.id in cat_fu_ids or l.id in warm_fu_ids:
                     continue
+                if getattr(l, "ai_retry_after", None) is not None and l.ai_retry_after > now:
+                    continue
                 if identity.is_fabricated_pattern(l.phone) or not identity.is_voice_dialable(l.phone) or _held(l):
                     continue
                 if _fcp.daily_attempt_refusal(l, now=now, db=db) is not None:
@@ -527,6 +558,10 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
                 # unreached leads are gated by cold_retry_policy.refusal below
                 # (category day, 3 slots, 7 calling days per number), not by the
                 # 168 h cooldown / ai_retry_after. AI_CALL_COLD_RETRY_POLICY=0 restores this filter.
+                or_(
+                    B2BLead.ai_retry_after.is_(None),
+                    B2BLead.ai_retry_after <= now,
+                ),
                 True if _crp_on else or_(
                     (B2BLead.ai_retry_after.isnot(None) & (B2BLead.ai_retry_after <= now)),
                     (B2BLead.ai_retry_after.is_(None) & B2BLead.last_call_date.isnot(None) & (B2BLead.last_call_date <= now - timedelta(hours=AI_CALL_RETRY_COOLDOWN_HOURS))),
@@ -566,6 +601,8 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
                     B2BLead.status == "EMAIL_SENT",
                     B2BLead.email_sequence_last_sent.isnot(None),
                 ),
+                or_(B2BLead.outreach_stage.is_(None), B2BLead.outreach_stage != "CLOSED_NO_FIT"),
+                or_(B2BLead.ai_retry_after.is_(None), B2BLead.ai_retry_after <= now),
                 or_(B2BLead.ai_call_count == 0, B2BLead.ai_call_count.is_(None)),
                 B2BLead.last_call_date.is_(None),
             )
@@ -678,6 +715,14 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
     pool = [((_ring_key(l, False), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 0, i), l) for i, l in enumerate(retry_leads)]
     pool += [((_ring_key(l, True), _urgency(l), _intent_tier_rank(l), _festive_rank(l), _rot(l)[0], _fit_gate(l), _rot(l)[1], _risk(l), _coffee_fit_rank(l), 1, i), l) for i, l in enumerate(cold_leads)]
     pool.sort(key=lambda kv: kv[0])
+    # 16 Dec 2026 (Hiten 2:22 PM IST): lead-hunt leads labelled intent=high rank ahead of
+    # the ring / distance keys inside this pool (stable). Later tier splits keep this
+    # relative order. Ordering only; gates unchanged. Kill switch: HUNT_HIGH_INTENT_FIRST=0.
+    try:
+        from app.services.lead_ordering import hunt_high_intent_rank as _hhi
+        pool.sort(key=lambda kv: _hhi(kv[1]))
+    except Exception:  # noqa: BLE001 - ordering only
+        pass
     merged = [l for _, l in pool]
     _general = [l for l in merged if l.id not in warm_fu_ids and l.id not in explicit_ids and l.id not in cat_fu_ids
                 and l.id not in unans_ids
@@ -703,7 +748,14 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
             _gen_rest = [l for l in _general if _dp7p.priority_rank(l) > 1]
     except Exception:  # noqa: BLE001
         _gen_pri, _gen_rest = [], _general
-    _head = explicit_cb_leads + cat_fu_leads + [l for l in warm_fu_leads if l.id not in cat_fu_ids]
+    _head = (explicit_cb_leads
+             + [l for l in ml_leads if l.id not in explicit_ids]          # 16 Dec 2026: morning call list
+             + [l for l in cat_fu_leads if l.id not in ml_ids]
+             + [l for l in warm_fu_leads if l.id not in cat_fu_ids and l.id not in ml_ids])
+    if ml_ids:
+        _gen_pri = [l for l in _gen_pri if l.id not in ml_ids]
+        _gen_rest = [l for l in _gen_rest if l.id not in ml_ids]
+        unans_leads = [l for l in unans_leads if l.id not in ml_ids]
     if wf_ids:
         # 4 Dec 2026 9 PM: warm-first list ahead of everything; drop its leads from every later tier.
         _head = wf_leads + [l for l in _head if l.id not in wf_ids]
@@ -781,6 +833,18 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
     def _blocked_by_gate_spacing(lead):
         if is_explicit_callback(lead, now=now):
             return False
+        if lead.id in ml_ids:
+            # 16 Dec 2026 morning call list: the 168 h cold cooldown is lifted for the first dial of the
+            # day; the rolling 3-in-30 cooling still applies unless the config says respect_3in30=false
+            # (or the time-of-day retry rotation governs the lead, as for any unanswered lead).
+            try:
+                from app.services.call_intelligence import morning_call_list as _mcl_g
+                if not _mcl_g.respect_3in30():
+                    return False
+            except Exception:  # noqa: BLE001
+                pass
+            recent, _latest = recent_ai_attempt_count(lead, now=now, db=db)
+            return recent >= MAX_AI_CALL_ATTEMPTS_PER_LEAD and not _crp.tod_governs(lead, db, now)
         if lead.id in wf_ids:
             # 4 Dec 2026 9 PM warm-first list: 3-in-30 cooling still applies; the 168 h cold retry
             # cooldown (= the 7-day repeat rule) is lifted for the listed date only.
@@ -825,6 +889,53 @@ def select_call_candidates(db, limit: int | None = None, rotation_now: datetime 
     from app.services.warm_call_policy import WarmIndex
     _wi = WarmIndex(db)
     dialable = [lead for lead in dialable if _wi.refusal(lead, now=now) is None]
+    # 18 Dec 2026: drop leads whose ai_retry_after is still in the future (unless
+    # actively exempted by morning_call_list, matching voice_router.place_call)
+    # and leads whose call brief would immediately skip them (e.g. WRONG_PERSON /
+    # NOT_INTERESTED / DO_NOT_CALL / rude_or_complaint) so they don't consume tick
+    # slots or spam WARNING refusals every cycle.
+    if dialable:
+        _stop_ids: set[int] = set()
+        _legacy_stop = frozenset({"NOT_INTERESTED", "WRONG_PERSON", "WRONG_NUMBER", "OPT_OUT", "REJECTED"})
+        try:
+            from sqlalchemy import text as _sa_text
+            _cand_ids = [int(l.id) for l in dialable if getattr(l, "id", None) is not None]
+            if _cand_ids:
+                _in_list = ",".join(str(i) for i in _cand_ids)
+                _rows = db.execute(_sa_text(
+                    f"SELECT DISTINCT lead_id FROM call_results "
+                    f"WHERE status = 'FINAL' AND lead_id IN ({_in_list}) AND ("
+                    f"(outcome IN ('NOT_INTERESTED', 'WRONG_PERSON', 'DO_NOT_CALL') "
+                    f"AND confidence IN ('OBSERVED', 'HUMAN_CORRECTED', 'INFERRED')) "
+                    f"OR rude_or_complaint = 1)"
+                )).fetchall()
+                _stop_ids = {int(r[0]) for r in _rows if r[0] is not None}
+        except Exception:  # noqa: BLE001 - fail-open on query error; dispatch gate still enforces
+            _stop_ids = set()
+
+        def _retry_future_blocked(lead) -> bool:
+            rta = getattr(lead, "ai_retry_after", None)
+            if rta is None:
+                return False
+            if getattr(rta, "tzinfo", None) is not None:
+                from datetime import timezone as _tz
+                rta = rta.astimezone(_tz.utc).replace(tzinfo=None)
+            if now >= rta:
+                return False
+            try:
+                from app.services.call_intelligence import morning_call_list as _mcl_rf
+                if _mcl_rf.is_active(lead, now):
+                    return False
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        dialable = [
+            lead for lead in dialable
+            if not _retry_future_blocked(lead)
+            and lead.id not in _stop_ids
+            and (getattr(lead, "call_outcome_last", "") or "").strip().upper() not in _legacy_stop
+        ]
     return dialable[:limit] if limit is not None else dialable
 
 

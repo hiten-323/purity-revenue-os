@@ -184,8 +184,11 @@ def select(db, base_filter, now=None, limit_scan: int = 400) -> list:
         if lead is not None and listed_callable(lead, _today) and lead.id not in seen:
             picked.append(lead); seen.add(lead.id)
     from sqlalchemy import or_
+    now_naive = _naive(now)
     q = (db.query(B2BLead)
          .filter(*base_filter,
+                 or_(B2BLead.outreach_stage.is_(None), B2BLead.outreach_stage != "CLOSED_NO_FIT"),
+                 or_(B2BLead.ai_retry_after.is_(None), B2BLead.ai_retry_after <= now_naive),
                  or_(B2BLead.ai_call_count == 0, B2BLead.ai_call_count.is_(None)),
                  B2BLead.last_call_date.is_(None),
                  or_(B2BLead.lead_source.ilike("lead_hunt%"), B2BLead.acquisition_source.ilike("lead_hunt%")))
@@ -194,4 +197,13 @@ def select(db, base_filter, now=None, limit_scan: int = 400) -> list:
     for lead in q.all():
         if lead.id not in seen:
             picked.append(lead); seen.add(lead.id)
+    # 16 Dec 2026 (Hiten 2:22 PM IST): fresh lead-hunt leads labelled intent=high go to the
+    # front of the daily new-lead tier, whatever their distance. Stable, so today's paired
+    # list keeps its internal order and all other leads keep nearest-first order. The tier
+    # cap (room) and every gate in the caller are unchanged. Kill switch: HUNT_HIGH_INTENT_FIRST=0.
+    try:
+        from app.services.lead_ordering import hunt_high_intent_rank as _hhi
+        picked.sort(key=_hhi)
+    except Exception:  # noqa: BLE001 - ordering only; fall back to the previous order
+        pass
     return picked

@@ -32,8 +32,11 @@ def _safe_ai_call_refusal_reason(reason) -> str:
                   "[credential redacted]", text)
     text = re.sub(r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+",
                   r"\1=[REDACTED]", text)
-    text = re.sub(r"(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
-                  "[phone redacted]", text)
+    text = re.sub(
+        r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\b|(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
+        lambda m: m.group(0) if re.match(r"^\d{4}-\d{2}-\d{2}", m.group(0)) else "[phone redacted]",
+        text,
+    )
     return text[:300]
 
 
@@ -108,6 +111,18 @@ if __name__ == "__main__":
             except Exception as e:
                 db.rollback()
                 logging.error("klaviyo wa delivery sync failed: %s", e)
+
+            # 16 Dec 2026 (Hiten t925u/t926u "all"): WhatsApp catalogue yes on an AI call with no Klaviyo
+            # "Received WhatsApp" within 30 min -> one email to Hiten (lead name + last 4 digits). Never
+            # contacts a lead. Kill switch: CATALOGUE_DELIVERY_ALERT_ENABLED=0.
+            try:
+                from app.services.call_intelligence.catalogue_delivery_alert import run as _cat_alert
+                _ca = _cat_alert(db)
+                if _ca.get("checked") or _ca.get("error") or _ca.get("activated"):
+                    logging.info("catalogue delivery alert: %s", {k: v for k, v in _ca.items() if k != "body"})
+            except Exception as e:
+                db.rollback()
+                logging.error("catalogue delivery alert failed: %s", e)
 
             # Ordered after reply sync and before outreach on purpose: a reply
             # synced this cycle is fresh evidence, and a lead promoted here

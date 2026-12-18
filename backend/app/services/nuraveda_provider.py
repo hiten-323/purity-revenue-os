@@ -104,8 +104,11 @@ def _safe_health_detail(value: Any, limit: int = 240) -> str:
                   "[credential redacted]", text)
     text = re.sub(r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+",
                   r"\1=[REDACTED]", text)
-    text = re.sub(r"(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
-                  "[phone redacted]", text)
+    text = re.sub(
+        r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\b|(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
+        lambda m: m.group(0) if re.match(r"^\d{4}-\d{2}-\d{2}", m.group(0)) else "[phone redacted]",
+        text,
+    )
     return text[:limit]
 
 
