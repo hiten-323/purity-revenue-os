@@ -56,7 +56,9 @@ MAX_PER_DAY_DEFAULT = 3  # 7 Dec 2026 (Hiten 2:52 PM IST): 3/day, morning/aftern
 RING_ORDER_ENV = "AI_UNANSWERED_RETRY_RING_ORDER_ENABLED"      # tweak 1: ring, then learned weights; 3+ unanswered to the back
 CAP_ENABLED_ENV = "AI_UNANSWERED_RETRY_DAILY_CAP_ENABLED"      # tweak 2: switch for the cap
 CAP_ENV = "AI_UNANSWERED_RETRY_DAILY_CAP"                      # tweak 2: the cap itself
-CAP_DEFAULT = 50
+CAP_DEFAULT = 20  # 19 Dec 2026 (Hiten daily-conversion audit): lowered from 50 -> 20 so fresh Circle 2/3 & warm closes get majority of dial budget
+MAX_ATTEMPTS_ENV = "AI_UNANSWERED_RETRY_MAX_ATTEMPTS"          # 19 Dec 2026: cap unanswered tries per lead (0 = unlimited)
+MAX_ATTEMPTS_DEFAULT = 3
 BACK_AFTER_UNANSWERED = 3
 SHORT_CALL_SECONDS = 10
 LOG_REPEAT_MIN = 60
@@ -87,6 +89,16 @@ def max_per_day() -> int:
     except ValueError:
         v = MAX_PER_DAY_DEFAULT
     return max(1, min(v, MAX_PER_DAY_DEFAULT))   # never above the existing per-lead daily cap
+
+
+def max_attempts() -> int:
+    raw = (os.getenv(MAX_ATTEMPTS_ENV, str(MAX_ATTEMPTS_DEFAULT)) or str(MAX_ATTEMPTS_DEFAULT)).strip().lower()
+    if raw in ("0", "off", "false", "no", "none", "unlimited"):
+        return 0
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return MAX_ATTEMPTS_DEFAULT
 
 
 def _cfc():
@@ -187,8 +199,9 @@ def _fallback_attempt(lead) -> list[dict]:
 def exclusion(lead, now=None) -> str | None:
     """Attribute-level reasons this lead is never in the class (None = may be)."""
     c = _cfc()
-    if c.never_dial(getattr(lead, "phone", None)) or c.never_dial(getattr(lead, "whatsapp_number", None)):
-        return "never-dial number 8591977190"
+    for _p in (getattr(lead, "phone", None), getattr(lead, "whatsapp_number", None)):
+        if c.never_dial(_p):
+            return "never-dial number %s" % c._digits10(_p)
     try:
         from app.services.call_intelligence.standing_rules import call_blocked
         sb = call_blocked(lead, now) if now is not None else call_blocked(lead)
@@ -288,6 +301,11 @@ def evaluate(db, lead, now: datetime | None = None, _rows=None) -> Decision:
     if any(x["label"] in ("CONNECTED", "DEFINITE") for x in real):
         d.state = "NOT_CLASS"
         d.reason = "an earlier dial reached a conversation / definite outcome (existing rules incl. 7-day apply)"
+        return d
+    cap_tries = max_attempts()
+    if cap_tries > 0 and len(real) >= cap_tries:
+        d.state = "CAPPED"
+        d.reason = "max unanswered attempts (%d) reached; freeing dial budget for fresh & warm leads" % cap_tries
         return d
     d.in_class = True
     ist = c._ist(now)
@@ -407,7 +425,13 @@ def _order_key(l, now, attempts, dp7):
         rk = tuple(_lo.ring_category_small_key(l, now_utc=now, channel="call"))
     except Exception:  # noqa: BLE001
         rk = (6,)
-    return (dp7.priority_rank(l), back) + rk + (_parse_ts(getattr(l, "last_call_date", None)) or now, l.id)
+    # 16 Dec 2026 (Hiten): lead-hunt intent=high retries go before the ring / distance keys.
+    try:
+        from app.services.lead_ordering import hunt_high_intent_rank as _hhi
+        hi = _hhi(l)
+    except Exception:  # noqa: BLE001
+        hi = 1
+    return (dp7.priority_rank(l), hi, back) + rk + (_parse_ts(getattr(l, "last_call_date", None)) or now, l.id)
 
 
 def select_due(db, base_filters, now: datetime | None = None, return_capped: bool = False, defer_cap: bool = False):

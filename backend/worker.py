@@ -124,6 +124,15 @@ if __name__ == "__main__":
                 db.rollback()
                 logging.error("catalogue delivery alert failed: %s", e)
 
+            try:
+                from app.services.call_intelligence.failed_wa_warm_recovery import run as _wa_rec
+                _wr = _wa_rec(db)
+                if _wr.get("escalated"):
+                    logging.info("failed_wa_warm_recovery: %s", _wr)
+            except Exception as e:
+                db.rollback()
+                logging.error("failed_wa_warm_recovery failed: %s", e)
+
             # Ordered after reply sync and before outreach on purpose: a reply
             # synced this cycle is fresh evidence, and a lead promoted here
             # becomes visible to evaluate_next_action() in the same cycle.

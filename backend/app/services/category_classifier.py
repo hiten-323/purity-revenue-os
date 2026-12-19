@@ -109,6 +109,25 @@ DISQUALIFY_RULES = [
         "TRANSPORT_REAL_ESTATE",
         "Real estate, transport, logistics, travel agency, or financial academy"
     ),
+    # 9. Animal Feed / Livestock / Poultry / Veterinary (non-human food)
+    (
+        re.compile(
+            r"\b(animal\s*feed|cattle\s*feed|poultry\s*feed|livestock|veterinary|vet\s*care|"
+            r"pet\s*food|aqua\s*feed|fish\s*feed|dairy\s*feed|fodder)\b",
+            re.I
+        ),
+        "ANIMAL_FEED_LIVESTOCK",
+        "Animal feed, livestock, poultry feed, or veterinary supplier (non-coffee)"
+    ),
+    # 10. Immigration / Visa / IELTS / Overseas Education Consultancy
+    (
+        re.compile(
+            r"(?:immigration|\b(?:visa\s*consult(?:ant|ancy|ants)?|ielts|study\s*abroad|overseas\s*education)\b)",
+            re.I
+        ),
+        "IMMIGRATION_VISA_CONSULTANCY",
+        "Immigration, visa, IELTS, or overseas education consultancy (non-coffee)"
+    ),
 ]
 
 
@@ -117,6 +136,7 @@ def is_disqualified_non_coffee(
     address: str | None = None,
     description: str | None = None,
     maps_types: list[str] | str | None = None,
+    email: str | None = None,
 ) -> tuple[bool, str, str]:
     """
     Evaluates whether a lead belongs to an ineligible non-coffee / non-food category.
@@ -127,6 +147,13 @@ def is_disqualified_non_coffee(
     comp = (company or "").strip()
     addr = (address or "").strip()
     desc = (description or "").strip()
+    em = (email or "").strip()
+
+    # Hard non-human-food / immigration overrides even if company name contains generic "Foods"/"Mart"
+    for pat, tag, reason in DISQUALIFY_RULES:
+        if tag in ("ANIMAL_FEED_LIVESTOCK", "IMMIGRATION_VISA_CONSULTANCY"):
+            if pat.search(comp) or (desc and pat.search(desc)) or (em and pat.search(em)):
+                return True, tag, reason
 
     # If business name has clear food/beverage/hospitality keywords, it is safe
     if _POSITIVE_FOOD_RE.search(comp):
@@ -158,13 +185,13 @@ MACRO_OUTREACH_CATEGORIES = {
     "retail_chains": {
         "code": "retail_chains",
         "name": "Retail Chains & Supermarkets",
-        "pitch_focus": "25% trade + 5% cash discount on retail jars and jar packs, display-ready glass packaging, pure coffee SKUs (Purica, Purista, Bold, Prima)",
+        "pitch_focus": "20% retailer margin (purchase price 80% of MRP), display-ready glass packaging, pure coffee SKUs (Purica, Purista, Bold)",
         "target_skus": ["bold", "purica", "purista"],
     },
     "corporates": {
         "code": "corporates",
         "name": "Corporate Offices & Enterprise Pantries",
-        "pitch_focus": "Direct factory rates (25% trade + 5% cash discount on retail jars and jar packs), pure coffee SKUs (Purica, Purista, Bold, Prima), direct replenishment",
+        "pitch_focus": "Approved distributor terms (8% trade + 2% cash within agreed payment period + up to 2% target-based performance incentive on MRP; MOQ 12 jars), pure coffee SKUs (Purica, Purista, Bold)",
         "target_skus": ["bold"],
     },
     "gifting_companies": {
