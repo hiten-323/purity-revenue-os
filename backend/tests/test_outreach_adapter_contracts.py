@@ -40,6 +40,7 @@ def test_voice_router_refuses_missing_phone(monkeypatch):
     from app.services import voice_router
 
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
+    monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
     monkeypatch.setenv("VOICE_PROVIDER", "nuraveda")
     monkeypatch.setattr(voice_router, "config_status", lambda: (True, "nuraveda: configured"))
 
@@ -53,6 +54,7 @@ def test_voice_router_dry_run_does_not_bypass_provider_adapter(monkeypatch):
     from app.services import voice_router
 
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
+    monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
     monkeypatch.setenv("VOICE_PROVIDER", "nuraveda")
     monkeypatch.setattr(voice_router, "config_status", lambda: (False, "nuraveda: not configured"))
 

@@ -145,6 +145,8 @@ def approve_outreach(
             if not touch:
                 touch = draft.follow_up_type or ""
 
+    if lead:
+        lead.email_approved_by_founder = True
     sq.approve(lead, db, touch=touch, note=note, approved_by=actor)
 
     row = record(
@@ -257,18 +259,11 @@ def pending_for_founder(db, limit: int = 40) -> dict:
 
     drafts = (
         db.query(EmailDraft)
-        .filter(EmailDraft.status.in_(["DRAFT", "PENDING", "EDITED"]))
+        .filter(EmailDraft.status == "DRAFT")
+        .order_by(EmailDraft.created_at.asc())
+        .limit(limit)
         .all()
     )
-
-    def _pending_key(draft):
-        hot = 0 if str(draft.follow_up_type or "").startswith("hot_reply_") else 1
-        created = draft.created_at
-        stamp = created.timestamp() if created else 0
-        return (hot, -stamp)
-
-    drafts.sort(key=_pending_key)
-    drafts = drafts[:limit]
     items = []
     for d in drafts:
         lead = db.query(B2BLead).filter(B2BLead.id == d.lead_id).first()

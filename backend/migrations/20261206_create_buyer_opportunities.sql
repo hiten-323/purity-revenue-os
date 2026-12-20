@@ -1,0 +1,42 @@
+CREATE TABLE IF NOT EXISTS buyer_opportunities (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ company_name TEXT NOT NULL,
+ company_normalized TEXT NOT NULL,
+ business_type TEXT,
+ city TEXT,
+ state TEXT,
+ country_code TEXT NOT NULL DEFAULT 'IN' CHECK(country_code='IN'),
+ website TEXT,
+ is_end_user INTEGER NOT NULL DEFAULT 1 CHECK(is_end_user IN (0,1)),
+ opening_stage TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(opening_stage IN ('ANNOUNCED','OPENING_SOON','NEWLY_OPENED','OPERATING','UNKNOWN')),
+ buying_signal_type TEXT NOT NULL DEFAULT 'OTHER' CHECK(buying_signal_type IN ('RFQ','SUPPLIER_SEARCH','SAMPLE_REQUEST','PROCUREMENT','BULK_REQUIREMENT','OPENING_SIGNAL','MENU_COFFEE','CATEGORY_ONLY','OTHER')),
+ buying_signal_strength INTEGER NOT NULL DEFAULT 0 CHECK(buying_signal_strength BETWEEN 0 AND 100),
+ intent_score INTEGER NOT NULL DEFAULT 0 CHECK(intent_score BETWEEN 0 AND 100),
+ intent_tier TEXT NOT NULL DEFAULT 'C_RESEARCH' CHECK(intent_tier IN ('A_HIGH','B_EMERGING','C_RESEARCH','REJECTED')),
+ product_fit TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(product_fit IN ('PURICA','PURISTA','BOLD','PRIMA','ULTRA_BLEND','MULTIPLE','UNKNOWN')),
+ evidence_url TEXT NOT NULL,
+ evidence_title TEXT,
+ evidence_snippet TEXT,
+ evidence_published_at TEXT,
+ evidence_collected_at TEXT NOT NULL,
+ source_provider TEXT NOT NULL DEFAULT 'SERPER',
+ source_hash TEXT NOT NULL UNIQUE,
+ search_query TEXT,
+ identity_status TEXT NOT NULL DEFAULT 'UNVERIFIED' CHECK(identity_status IN ('UNVERIFIED','COMPANY_CONFIRMED','CONTACT_VERIFIED')),
+ contact_name TEXT,
+ contact_email TEXT,
+ contact_phone TEXT,
+ contact_source_url TEXT,
+ contact_verification_status TEXT NOT NULL DEFAULT 'NOT_CHECKED' CHECK(contact_verification_status IN ('NOT_CHECKED','PUBLIC_BUSINESS_SOURCE','VERIFIED','INVALID')),
+ verification_notes TEXT,
+ review_status TEXT NOT NULL DEFAULT 'NEEDS_REVIEW' CHECK(review_status IN ('NEW','NEEDS_REVIEW','VERIFIED','DISQUALIFIED','HANDED_TO_OPS')),
+ outreach_status TEXT NOT NULL DEFAULT 'HOLD' CHECK(outreach_status IN ('HOLD','NOT_APPROVED','APPROVED_BY_SEPARATE_PROCESS')),
+ score_breakdown_json TEXT,
+ raw_source_json TEXT,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_buyer_opportunities_tier ON buyer_opportunities(intent_tier,review_status,intent_score DESC);
+CREATE INDEX IF NOT EXISTS idx_buyer_opportunities_location ON buyer_opportunities(state,city);
+CREATE INDEX IF NOT EXISTS idx_buyer_opportunities_company ON buyer_opportunities(company_normalized);
+CREATE INDEX IF NOT EXISTS idx_buyer_opportunities_published ON buyer_opportunities(evidence_published_at);

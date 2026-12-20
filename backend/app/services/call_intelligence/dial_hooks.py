@@ -24,12 +24,21 @@ def prepare_dial(db, lead) -> tuple[str | None, dict[str, Any], dict[str, Any] |
     blocked = call_blocked(lead)
     if blocked:
         return blocked, {}, None, call_ref
+    # 3 Nov 2026 fix 3 (Hiten 11:49 IST): unproven scraped 6-series number.
+    try:
+        from app.services.call_intelligence.six_series_hold import hold_reason
+        held = hold_reason(db, lead)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("six-series hold check failed for lead %s: %s", getattr(lead, "id", None), exc)
+        held = None
+    if held:
+        return held, {}, None, call_ref
     try:
         from app.services.call_intelligence.brief import build_call_brief, dispatch_fields
         brief = build_call_brief(db, lead)
     except Exception as exc:  # noqa: BLE001
         log.warning("call brief unavailable for lead %s: %s", getattr(lead, "id", None), exc)
-        return None, {"call_ref": call_ref}, None, call_ref
+        return None, {"call_ref": call_ref, "opener_variant": "e5_local"}, None, call_ref
     if brief.get("skip"):
         return "call_brief_skip: " + "; ".join(brief.get("skip_reasons") or []), {}, brief, call_ref
     return None, dispatch_fields(brief, call_ref), brief, call_ref
@@ -42,7 +51,7 @@ def after_dial(db, lead, *, call_ref: str, brief: dict | None, provider: str | N
         open_call_attempt(
             db, lead, call_ref=call_ref, provider=provider,
             provider_call_id=provider_call_id,
-            opener_variant=(brief or {}).get("opener_variant") or "baseline",
+            opener_variant=(brief or {}).get("opener_variant") or "e5_local",  # 4 Nov: pinned
             script_variant=(brief or {}).get("script_variant"),
             brief=brief,
         )

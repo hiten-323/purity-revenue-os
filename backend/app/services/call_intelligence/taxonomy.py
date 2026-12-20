@@ -19,12 +19,17 @@ RESULT_OUTCOMES = (
     # trunk refused the INVITE before ringing, or the provider ran out of
     # credit. Not an attempt on the lead; never a no-answer.
     "DISPATCH_FAILED",
+    # 22 Oct: answered, hung up within 1-3 turns (0-1 caller turns), no decision.
+    "CALLEE_HUNGUP",
+    # 22 Oct: answered, 4+ turns, ended without a recorded outcome -> founder review.
+    "INCOMPLETE",
 )
 
 # Outcomes that mean a person picked up and a conversation happened.
 CONNECTED_OUTCOMES = frozenset({
     "WRONG_PERSON", "NOT_INTERESTED", "CALLBACK_REQUESTED", "INTERESTED",
     "SAMPLE_REQUESTED", "CATALOGUE_REQUESTED", "DO_NOT_CALL",
+    "CALLEE_HUNGUP", "INCOMPLETE",
 })
 NOT_CONNECTED_OUTCOMES = frozenset({"NO_ANSWER", "BUSY", "VOICEMAIL", "FAILED", "DISPATCH_FAILED"})
 # "Interest" for learning: the lead asked for a next step.
@@ -40,6 +45,9 @@ FOLLOW_UP_OUTCOMES = frozenset({
 
 # FSM key (founder_call_pipeline.OUTCOMES) -> result outcome.
 _FSM_TO_RESULT = {
+    "CALLEE_HUNGUP": "CALLEE_HUNGUP",  # 22 Oct: own outcome (was UNKNOWN)
+    "INCOMPLETE": "INCOMPLETE",
+    "NOT_ANSWERED": "NO_ANSWER",
     "WHATSAPP_OPT_IN": "CATALOGUE_REQUESTED",
     "SEND_INFO_EMAIL": "CATALOGUE_REQUESTED",
     "INTERESTED": "INTERESTED",
@@ -176,3 +184,61 @@ def hour_bucket(hour_local: int | None) -> str | None:
     if h < 21:
         return "evening"
     return "night"
+
+# 21 Oct (founder-approved): one exact final label per finished call, derived
+# from the existing result outcome + termination + call details above (not a
+# second taxonomy). Score 0-1; below LABEL_REVIEW_BELOW goes to founder review.
+FINAL_LABELS = (
+    "NO_ANSWER", "BUSY", "WRONG_NUMBER", "GATEKEEPER", "CALLBACK_REQUESTED",
+    "NOT_INTERESTED", "ALREADY_HAS_SUPPLIER", "SEND_CATALOGUE_WHATSAPP",
+    "SEND_CATALOGUE_EMAIL", "PRICE_ENQUIRY", "SAMPLE_REQUEST", "HOT_DEAL",
+    "HUNG_UP_EARLY", "AGENT_ERROR", "INCOMPLETE",
+)
+LABEL_REVIEW_BELOW = 0.6
+_CONF_SCORE = {"OBSERVED": 0.9, "HUMAN_CORRECTED": 1.0, "INFERRED": 0.65, "LOW_CONFIDENCE": 0.35}
+
+
+def final_label(*, outcome, raw_outcome=None, termination=None, connected=None,
+                objections=None, confidence=None, details=None, interest=None):
+    o = (outcome or "").upper(); raw = (raw_outcome or "").upper()
+    term = (termination or "").upper(); d = details or {}
+    obj = [str(x).upper() for x in (objections or [])]
+    base = _CONF_SCORE.get(confidence or "", 0.5)
+    chan = str(d.get("preferred_channel") or "").upper()
+    if raw == "CALLEE_HUNGUP" or o == "CALLEE_HUNGUP":
+        return "HUNG_UP_EARLY", 0.8
+    if o == "INCOMPLETE":
+        return "INCOMPLETE", 0.5
+    if o == "DISPATCH_FAILED" or term in NEVER_RANG_TERMINATIONS:
+        return "AGENT_ERROR", 0.9
+    if o == "BUSY":
+        return "BUSY", 0.95
+    if o in ("NO_ANSWER", "VOICEMAIL"):
+        return "NO_ANSWER", 0.95
+    if o == "WRONG_PERSON":
+        return ("WRONG_NUMBER" if raw == "WRONG_NUMBER" else "GATEKEEPER"), base
+    if o == "DO_NOT_CALL":
+        return "NOT_INTERESTED", max(base, 0.9)
+    if o == "NOT_INTERESTED":
+        if "EXISTING_SUPPLIER" in obj or str(d.get("objection") or "").upper() == "EXISTING_SUPPLIER":
+            return "ALREADY_HAS_SUPPLIER", base
+        return "NOT_INTERESTED", base
+    if o == "CALLBACK_REQUESTED":
+        return "CALLBACK_REQUESTED", base
+    if o == "SAMPLE_REQUESTED":
+        return "SAMPLE_REQUEST", base
+    if o == "CATALOGUE_REQUESTED":
+        if raw == "WHATSAPP_OPT_IN" or chan == "WHATSAPP":
+            return "SEND_CATALOGUE_WHATSAPP", base
+        return "SEND_CATALOGUE_EMAIL", base
+    if o == "INTERESTED":
+        if raw in ("MEETING_REQUESTED", "HUMAN_HANDOFF") or str(interest or "").upper() == "HIGH":
+            return "HOT_DEAL", base
+        if "PRICE" in obj or str(d.get("objection") or "").upper() == "PRICE":
+            return "PRICE_ENQUIRY", base
+        return "HOT_DEAL", min(base, 0.55)
+    if o == "FAILED" and not connected:
+        return "NO_ANSWER", 0.8
+    if connected:
+        return "HUNG_UP_EARLY", (0.7 if term in ("HANGUP_NO_OUTCOME", "COMPLETED_NO_OUTCOME") else 0.4)
+    return "AGENT_ERROR", 0.3

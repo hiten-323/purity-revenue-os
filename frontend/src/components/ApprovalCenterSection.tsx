@@ -727,12 +727,25 @@ export default function ApprovalCenterSection({ leads, completedEvents, onRefres
   };
 
   const handleVerifyPaymentClick = async (l: B2BLead) => {
+    const amountInput = window.prompt("Enter the actual amount received in INR (not the estimated deal value):");
+    if (amountInput === null) return;
+    const actualCash = Number(amountInput.trim());
+    if (!Number.isFinite(actualCash) || actualCash <= 0) {
+      showToast("Enter a valid positive amount actually received.");
+      return;
+    }
+    const paymentReference = window.prompt("Enter the bank UTR, transaction ID, or receipt reference:");
+    if (!paymentReference || paymentReference.trim().length < 4) {
+      showToast("A payment reference is required before verification.");
+      return;
+    }
     try {
       const res = await fetch(`/api/v1/b2b/leads/${l.id}/payment-verified`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          actual_cash: Number(l.estimated_value || 0)
+          actual_cash: actualCash,
+          payment_reference: paymentReference.trim()
         })
       });
       if (res.ok) {
@@ -1899,6 +1912,14 @@ export default function ApprovalCenterSection({ leads, completedEvents, onRefres
                                 className="px-2.5 py-1 bg-green-500/10 hover:bg-green-500/20 text-green-400 border border-green-500/25 text-[9px] font-black uppercase rounded shadow-sm transition-all"
                               >
                                 🎉 Mark Won
+                              </button>
+                            )}
+                            {l.status === "ORDER_WON" && (
+                              <button
+                                onClick={() => handleVerifyPaymentClick(l)}
+                                className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/25 text-[9px] font-black uppercase rounded shadow-sm transition-all"
+                              >
+                                Verify Collection
                               </button>
                             )}
                             {!isApproved && (

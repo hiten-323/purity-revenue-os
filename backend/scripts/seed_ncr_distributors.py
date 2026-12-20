@@ -169,6 +169,9 @@ def main():
     from app.database.database import SessionLocal
     from app.models.models import B2BLead, LeadEvidence
     from app.services import territory
+    # 27 Oct 2026: flag dead-series / toll-free / malformed phones at import.
+    from app.services.phone_intake import register as _phone_intake
+    _phone_intake()
 
     db = SessionLocal()
     added = skipped = 0

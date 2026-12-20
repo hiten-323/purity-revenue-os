@@ -70,7 +70,8 @@ DAY0_CHANNELS = (EMAIL, PHONE)
 SEQUENCE = (
     (0, EMAIL, "introduction"),
     (0, PHONE, "ai_qualification"),
-    (6, EMAIL, "different_angle"),
+    (3, EMAIL, "different_angle"),
+    (7, EMAIL, "proof"),
     (12, EMAIL, "polite_close"),
 )
 
@@ -106,18 +107,10 @@ def _email_ok(lead, db):
 
 
 def _whatsapp_ok(lead, db):
-    """Needs the process-wide arm, a number, and an opt-in.
-
-    WhatsApp stays isolated unless AISENSY_ENABLED=1. That is an isolation
-    switch, not a restatement of Meta's opt-in vocabulary — consent_check
-    still owns permission after the flag is on.
-    """
-    if not _flag("AISENSY_ENABLED"):
-        return False, "AISENSY_ENABLED is not set to 1 — WhatsApp isolated"
-
-    from app.services.whatsapp_sender import consent_check
-    from app.services.identity import SHARED_PHONE_THRESHOLD
-    from app.services.founder_call_pipeline import is_shared_across_many_leads
+    """Needs a destination, valid permission (opt-in), and an armed transport."""
+    from app.services import whatsapp_sender
+    if not whatsapp_sender.is_configured():
+        return False, "WhatsApp transport (Klaviyo) is not configured"
 
     number = (getattr(lead, "whatsapp_number", "") or "").strip()
     if not number:
@@ -126,15 +119,25 @@ def _whatsapp_ok(lead, db):
     if getattr(lead, "whatsapp_verified", None) is False:
         return False, "this number has no WhatsApp account (checked)"
 
-    # See founder_call_pipeline.is_shared_across_many_leads — containment
-    # for the 2026-09-15 phone-overwrite incident, not a fix for its
-    # still-unknown cause. Checked here too because that incident's report
-    # data showed the same placeholder value landing in whatsapp_number,
-    # not just phone.
+    from app.services.identity import SHARED_PHONE_THRESHOLD
+    from app.services.founder_call_pipeline import is_shared_across_many_leads
+
     if is_shared_across_many_leads(number, db, getattr(lead, "id", None)):
         return False, f"number is on record for {SHARED_PHONE_THRESHOLD}+ other leads — refusing to message it"
 
-    return consent_check(lead)
+    from app.services.whatsapp_sender import consent_check
+    ok, why = consent_check(lead)
+    if not ok:
+        return False, why
+
+    csrc = (getattr(lead, "consent_source", "") or "").strip()
+    if csrc and csrc not in ("AI_CALL_WHATSAPP_REQUEST", "EMAIL_REPLY_WHATSAPP_REQUEST", "WHATSAPP_INBOUND", "FOUNDER_CALL"):
+        return False, f"consent did not come from an authorized opt-in (source={csrc})"
+
+    if whatsapp_sender.provider() == "aisensy" and not _flag("AISENSY_ENABLED"):
+        return False, "AISENSY_ENABLED is not set to 1 — WhatsApp is isolated by default"
+
+    return True, why
 
 
 def _phone_ok(lead, db):
@@ -214,6 +217,17 @@ def eligibility(lead, db) -> dict:
     from app.observability import ALLOWED, REFUSED, decision
 
     out = {}
+    # Apply global suppression before evaluating channel-specific eligibility.
+    # Otherwise a DNC/suppressed lead could appear EMAIL=ALLOWED even though
+    # plan_channels later stops the sequence. Every channel must report the
+    # same hard stop, not just the planner.
+    hard_stop = stop_reason(lead, db)
+    if hard_stop:
+        for ch in CHANNELS:
+            decision(f"{ch}.eligibility", REFUSED, hard_stop,
+                     lead=lead, company=getattr(lead, "company", ""))
+            out[ch] = {"eligible": False, "reason": hard_stop}
+        return out
     for ch in CHANNELS:
         try:
             ok, why = GATES[ch](lead, db)
@@ -242,8 +256,14 @@ def stop_reason(lead, db) -> str:
     Checked before any touch is proposed, because the cheapest wrong touch is
     the one sent to somebody who already answered.
     """
+    contact_status = (getattr(lead, "contact_status", "") or "").upper()
+    if contact_status in {"DO_NOT_CONTACT", "SUPPRESSED", "QUARANTINED", "OPTED_OUT"}:
+        return f"contact_status={contact_status}"
     if getattr(lead, "do_not_call", False):
         return "do_not_call is set"
+    from app.services.supplier_guard import is_supplier as _is_sup
+    if _is_sup(lead)[0]:
+        return "supplier/vendor"
 
     status = (getattr(lead, "consent_status", "") or "").upper()
     if status in ("OPT_OUT", "REFUSED", "UNSUBSCRIBED"):
@@ -264,6 +284,18 @@ def stop_reason(lead, db) -> str:
     stage = (getattr(lead, "outreach_stage", "") or "").upper()
     if stage in ("AI_OPTED_OUT", "AI_NOT_INTERESTED", "CLOSED_NO_FIT"):
         return f"pipeline stage {stage} is terminal"
+
+    lead_status = (getattr(lead, "status", "") or "").upper()
+    if lead_status in ("DISQUALIFIED", "CLOSED_LOST", "DO_NOT_CONTACT"):
+        return f"lead status {lead_status} is terminal"
+
+    from app.services.category_classifier import is_disqualified_non_coffee
+    disq, disq_tag, disq_why = is_disqualified_non_coffee(
+        getattr(lead, "company", ""),
+        address=getattr(lead, "address", "")
+    )
+    if disq:
+        return f"disqualified non-coffee category ({disq_tag}): {disq_why}"
     return ""
 
 
@@ -579,15 +611,20 @@ def manual_whatsapp_queue(db, limit: int = 25, *, journal: bool = True) -> list:
         # Two asks, because these are two different businesses. A cafe buys
         # coffee to serve; a distributor buys it to resell, and the number
         # that matters to them is the trade margin, not the tasting kit.
-        from app.services.b2b_terms import DOMESTIC_B2B_TERMS
-        ask = (f"Are you open to Purity Beans at {company}? "
-               f"{DOMESTIC_B2B_TERMS}.")
+        if segment in ("distributor", "wholesaler"):
+            ask = (f"Are you open to adding an instant coffee line at "
+                   f"{company}? Approved distributor terms: 20% trade discount on MRP + 5% cash discount on MRP (25% total on MRP for branded jars; bulk pricing separate on request) (within agreed payment period) + up to 2% target-based performance incentive. Standard MOQ 12 jars.")
+        else:
+            ask = (f"Would our catalogue and rates be useful for {company}? Happy "
+                   f"to send them over and keep it to a 15-minute call after.")
 
         msg = (
-            f"{greeting} Hiten here from Purity Beans.\n\n"
-            f"FSSAI licensed, PAN-India dispatch.\n\n"
+            f"{greeting} Hiten here from Purity Beans, India.\n\n"
+            f"We supply instant coffee -- no fillers; Purica, Purista, Bold and Prima are pure coffee with no chicory -- to "
+            f"corporates, hotels and distributors across India. FSSAI "
+            f"licensed, PAN-India dispatch.\n\n"
             f"{ask}\n\n"
-            f"Reply 1 = Rate card  |  2 = Call  |  3 = Catalogue\n"
+            f"Reply 1 = Catalogue  |  2 = Call  |  3 = Pricing\n"
             f"p3online.in"
         )
 

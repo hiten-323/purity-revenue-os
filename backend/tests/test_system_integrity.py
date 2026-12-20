@@ -70,12 +70,21 @@ def test_system_integrity_live():
         )
 
         ok_http = True
+        secret = os.getenv("API_ADMIN_SECRET", "")
+        if not secret:
+            env_path = _BACKEND / ".env"
+            if env_path.exists():
+                for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.strip().startswith("API_ADMIN_SECRET="):
+                        secret = line.strip().split("=", 1)[1].strip()
+                        break
+        headers = {"x-api-admin-secret": secret} if secret else {}
         for path, params in (
             ("/b2b/outreach/search", {"outreach_method": "PHONE_ONLY"}),
             ("/b2b/leads", {}),
         ):
             try:
-                r = httpx.get(B + path, params=params, timeout=30)
+                r = httpx.get(B + path, params=params, headers=headers, timeout=30)
                 if r.status_code != 200:
                     ok_http = False
             except Exception:

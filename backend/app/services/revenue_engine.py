@@ -30,7 +30,7 @@ MIN_LEADS_PER_CITY = 10
 
 # Statuses reachable without any founder time
 AUTOMATED_STATUSES = {
-    "COLD", "DISCOVERED", "QUALIFIED",
+    "COLD", "DISCOVERED", "VALIDATED", "QUALIFIED",
     "INTRO_EMAIL_SENT", "EMAIL_SENT", "WHATSAPP_SENT", "AI_CALLED",
 }
 # Statuses requiring founder involvement to progress/close

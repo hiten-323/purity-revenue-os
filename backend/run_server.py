@@ -27,13 +27,15 @@ if __name__ == "__main__":
     from app.observability import setup_logging
     setup_logging("api")
 
-    # Import the application first so its route modules are loaded, then
-    # install the last-mile guards before uvicorn can accept traffic.
-    import app.main as application
+    # Install the email chokepoint BEFORE importing app.main. Route modules
+    # use from-import aliases; replacing the module attribute afterwards does
+    # not update aliases already captured by endpoint modules.
     from app.services.email_send_guard import install_email_send_guard
+    install_email_send_guard()
+
+    import app.main as application
     from app.services.settings_guard import install_settings_guard
     from app.services.shopify_security import install_shopify_hmac_guard
-    install_email_send_guard()
     install_settings_guard(application.app)
     install_shopify_hmac_guard()
 

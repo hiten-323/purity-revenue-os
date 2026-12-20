@@ -16,22 +16,33 @@ if TYPE_CHECKING:
 class CallingPolicy:
     MAX_ATTEMPTS = 5
     MIN_HOURS_BETWEEN_CALLS = 24
-    CALL_WINDOW_START = 9   # 9 AM
-    CALL_WINDOW_END = 19    # 7 PM
+    CALL_WINDOW_START = 10  # 10 AM IST (aligned with outbound_calling_policy.py)
+    CALL_WINDOW_END = 19    # 7 PM (19:30 cutoff enforced below)
 
     @classmethod
     def can_call(cls, lead: "B2BLead") -> tuple[bool, str]:
+        from datetime import timezone as _tz
+        from zoneinfo import ZoneInfo
         if lead.do_not_call:
             return False, f"DNC: {lead.dnc_reason or 'opted out'}"
         if (lead.call_attempts or 0) >= cls.MAX_ATTEMPTS:
             return False, f"Max {cls.MAX_ATTEMPTS} call attempts reached"
         if lead.last_call_date:
-            hours_since = (datetime.utcnow() - lead.last_call_date).total_seconds() / 3600
+            last_utc = (
+                lead.last_call_date.astimezone(_tz.utc).replace(tzinfo=None)
+                if getattr(lead.last_call_date, "tzinfo", None) is not None
+                else lead.last_call_date
+            )
+            hours_since = (datetime.utcnow() - last_utc).total_seconds() / 3600
             if hours_since < cls.MIN_HOURS_BETWEEN_CALLS:
                 return False, f"Wait {int(cls.MIN_HOURS_BETWEEN_CALLS - hours_since)}h before next call"
-        hour = datetime.now().hour
-        if not (cls.CALL_WINDOW_START <= hour < cls.CALL_WINDOW_END):
-            return False, f"Outside call window ({cls.CALL_WINDOW_START}–{cls.CALL_WINDOW_END})"
+        ist_now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        hm = (ist_now.hour, ist_now.minute)
+        if ist_now.weekday() == 6:
+            if not ((11, 0) <= hm < (18, 0)):
+                return False, "Outside Sunday follow-up call window (11:00–18:00 IST)"
+        elif not ((10, 0) <= hm < (19, 30)):
+            return False, "Outside call window (10:00–19:30 IST Mon–Sat)"
         return True, "ok"
 
     @classmethod
@@ -40,29 +51,23 @@ class CallingPolicy:
 
 
 class SamplePolicy:
-    MAX_SAMPLE_VALUE_RS = 2000
-    REQUIRE_APPROVAL_ABOVE_RS = 500
-    ELIGIBLE_STATUSES = [
-        "MEETING_COMPLETED", "REPLIED", "FOUNDER_CALLED",
-        "AI_CALLED", "PROPOSAL_SENT",
-    ]
+    MAX_SAMPLE_VALUE_RS = 0
+    REQUIRE_APPROVAL_ABOVE_RS = 0
+    ELIGIBLE_STATUSES = []
 
     @classmethod
     def can_dispatch(cls, lead: "B2BLead") -> tuple[bool, str]:
-        if lead.status not in cls.ELIGIBLE_STATUSES:
-            return False, f"Lead must be in {cls.ELIGIBLE_STATUSES} to receive sample"
-        value = (lead.sampling_cost_total or 0)
-        if value >= cls.MAX_SAMPLE_VALUE_RS:
-            return False, f"Sampling cost Rs.{value} exceeds limit Rs.{cls.MAX_SAMPLE_VALUE_RS}"
-        return True, "ok"
+        return False, "Samples are never offered under approved Purity Beans commercial policy"
 
     @classmethod
     def requires_approval(cls, estimated_sample_cost: float) -> bool:
-        return estimated_sample_cost > cls.REQUIRE_APPROVAL_ABOVE_RS
+        return True
 
 
 class DiscountPolicy:
-    MAX_DISCOUNT_PCT = 15.0
+    # Aligned with commercial_terms.py (max potential distributor benefit is 12% on MRP,
+    # with only 8% trade discount upfront; cash/performance incentives are conditional).
+    MAX_DISCOUNT_PCT = 12.0
     REQUIRE_FOUNDER_APPROVAL_ABOVE_PCT = 8.0
     VOLUME_TIERS = [
         (500, 5.0),   # >= 500 kg/month → 5%

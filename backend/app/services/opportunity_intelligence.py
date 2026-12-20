@@ -291,7 +291,18 @@ def assess(lead, evidence_rows) -> Assessment:
     blended = ((buying_norm * W_BUYING)
                + (a.commercial_fit * W_COMMERCIAL_FIT)
                + (a.confidence * 100 * W_CONFIDENCE))
-    a.opportunity_score = int(max(0, min(100, round(blended * eng_factor))))
+    # 1 Dec 2026 (Hiten t368u, Daily Sales Learning Loop): bounded 0.5x-1.5x
+    # multiplier learned from real outcomes per buyer type x lead source x city
+    # (min 5 events per segment, else 1.0). Ranking only - classification,
+    # disqualifiers, eligibility and every send/call gate are untouched.
+    try:
+        from app.services import learning_adaptation as _la
+        learned = _la.lead_multiplier(lead)
+    except Exception:  # noqa: BLE001
+        learned = 1.0
+    a.opportunity_score = int(max(0, min(100, round(blended * eng_factor * learned))))
+    if learned != 1.0:
+        eng_note = f"{eng_note}; learned segment weight {learned:.2f}x"
 
     # Classification on score AND confidence, so a high score built from weak
     # sources cannot present as HOT.

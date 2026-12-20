@@ -233,6 +233,12 @@ export default function Dashboard() {
     reinvestment_rate: number;
     reinvestment_enabled: boolean;
     bootstrap_mode: boolean;
+    revenue_verification_status?: string;
+    verified_payment_count?: number;
+    verified_b2b_accounts_count?: number;
+    unverified_legacy_revenue?: number;
+    margin_verification_status?: string;
+    unverified_legacy_reserve?: number;
   }
 
   interface AgentPerformanceItem {
@@ -248,6 +254,7 @@ export default function Dashboard() {
     orders_influenced: number;
     realised_revenue: number;
     realised_margin: number;
+    realised_margin_status?: string;
     founder_minutes_used: number;
     cost: number;
     roi: number;
@@ -821,7 +828,7 @@ export default function Dashboard() {
                           <td className="py-2.5 px-4 font-bold text-gray-250">{a.agent_name}</td>
                           <td className="py-2.5 px-4 text-gray-500 max-w-xs truncate" title={a.objective}>{a.objective}</td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-green-400">
-                            {fmt(a.realised_margin)}
+                            {a.realised_margin_status ? "Pending B2B costing" : fmt(a.realised_margin)}
                           </td>
                           <td className="py-2.5 px-4 text-center font-mono text-gray-500">{fmt(a.cost)}</td>
                           <td className="py-2.5 px-4 text-center font-mono font-bold text-blue-400">{a.roi > 0 ? `${a.roi.toFixed(1)}x` : "—"}</td>
@@ -1034,6 +1041,15 @@ export default function Dashboard() {
                   </div>
                 ))}
               </div>
+              {treasury && (
+                <div className="text-[10px] text-amber-300/90 border border-amber-900/50 rounded-lg p-3">
+                  Verified B2B collections: {treasury.verified_payment_count || 0} payment(s) across {treasury.verified_b2b_accounts_count || 0} account(s).
+                  {Number(treasury.unverified_legacy_revenue || 0) > 0 && (
+                    <> Historical treasury total {fmt(treasury.unverified_legacy_revenue)} is unverified and excluded from B2B realised revenue. </>
+                  )}
+                  Margin and reinvestment remain frozen until B2B invoice-line prices, quantities, landed costs and adjustments are recorded.
+                </div>
+              )}
             </div>
 
             {/* Money Today Table (Consolidated layout) */}

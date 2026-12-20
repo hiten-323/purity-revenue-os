@@ -4,15 +4,15 @@ endpoints, with nothing able to leave the process.
 
     no consent -> refused
     AI call: "yes, WhatsApp on this number" -> consent bound to that number
-    send -> one provider call, recorded, message id kept
-    double-click -> refused, provider still called once
-    delivery receipt -> the outbound row says DELIVERED
+    manual send with no founder-approved draft -> refused (Klaviyo path)
+    approved draft -> one Klaviyo event, recorded, unique_id kept
+    double-click / second draft -> refused, Klaviyo still called once
     business replies "STOP" -> revoked
     send again -> refused, provider still called once
     a different business asks for a person -> founder queue -> call completed
 
 Tripwires: every outbound socket this codebase uses (httpx, urllib, smtplib)
-raises if touched, and the one WhatsApp transport is replaced by a recorder.
+raises if touched, and Klaviyo's /api/events is replaced by a recorder.
 The routers are the production ones; only get_db is swapped for an in-memory
 database. Not exercised here: admin auth on /whatsapp/send, which app.main's
 middleware applies (importing app.main would start its workers).
@@ -57,22 +57,14 @@ def sandbox(monkeypatch, tmp_path):
 
     monkeypatch.setenv("API_ADMIN_SECRET", "sandbox-admin")
     monkeypatch.setenv("WHATSAPP_WEBHOOK_SECRET", "sandbox-hook")
-    for k, v in {"AISENSY_ENABLED": "1", "AISENSY_API_KEY": "sandbox",
-                 "WHATSAPP_TEMPLATE": "Purity Outreach", "WHATSAPP_CAMPAIGN_LIVE": "1"}.items():
-        monkeypatch.setenv(k, v)
     dnd = tmp_path / "dnd.txt"
     dnd.write_text("", encoding="utf-8")
     monkeypatch.setenv("DND_SUPPRESSION_FILE", str(dnd))
 
-    from app.services import whatsapp_aisensy as transport
-    sent = []
-
-    def _record(phone, template, **_k):
-        sent.append((phone, template))
-        return transport.SendResult(status="sent", message_id=f"wamid.sandbox.{len(sent)}",
-                                    provider_accepted=True, http_status=200,
-                                    reason="sandbox recorder")
-    monkeypatch.setattr(transport, "send_template", _record)
+    # Klaviyo is the one WhatsApp transport: switched on with a dummy key, its
+    # /api/events call replaced by a recorder and its profile check stubbed.
+    from wa_klaviyo_harness import klaviyo_on
+    sent = klaviyo_on(monkeypatch, tmp_path).calls
 
     engine = memory_engine()
     Base.metadata.create_all(engine)
@@ -91,10 +83,16 @@ def sandbox(monkeypatch, tmp_path):
 
 
 def test_the_whatsapp_lifecycle_end_to_end(sandbox):
+    from app.services.whatsapp_sender import send_whatsapp
+    from wa_klaviyo_harness import approved_draft
+    from app.services import outbound_cohort as cohort
+
     client, db, sent = sandbox
-    lead = B2BLead(company="Sandbox Cafe", phone="+91 98765 43210", segment="cafe")
+    from wa_klaviyo_harness import _TEST_ALLOW
+    lead = B2BLead(id=550, company="Sandbox Cafe", phone="+91 98765 43210", segment="cafe")
     db.add(lead)
     db.commit()
+    _TEST_ALLOW.add(lead.id)
 
     # 1. No consent: refused before the provider.
     r = client.post("/api/v1/whatsapp/send", json={"lead_id": lead.id})
@@ -104,32 +102,39 @@ def test_the_whatsapp_lifecycle_end_to_end(sandbox):
     # 2. On the AI call they chose WhatsApp, on the number we called.
     r = client.post("/api/v1/founder/ai-call-outcome", headers=ADMIN,
                     json={"lead_id": lead.id, "outcome": "WHATSAPP_OPT_IN",
+                          "call_ref": "sandbox-call-1",
                           "summary": "yes, send the catalogue on WhatsApp, this number is fine",
                           "preferred_channel": "WHATSAPP"})
     assert r.status_code == 200, r.text
     db.refresh(lead)
     assert lead.consent_status == "EXPLICIT"
+    assert lead.consent_source == "AI_CALL_WHATSAPP_REQUEST"
     assert lead.consent_phone == "+91 98765 43210"
 
-    # 3. Send: exactly one provider call, recorded with its message id.
+    # 3. Consent alone sends nothing: on Klaviyo a message needs a
+    #    founder-approved draft, which the manual endpoint never carries.
     r = client.post("/api/v1/whatsapp/send", json={"lead_id": lead.id})
-    assert r.status_code == 200 and r.json()["status"] == "sent", r.text
-    assert len(sent) == 1
-    row = db.query(OutboundWhatsApp).filter(OutboundWhatsApp.lead_id == lead.id,
-                                            OutboundWhatsApp.status == "SENT").one()
-    assert row.whatsapp_message_id == "wamid.sandbox.1"
+    assert r.status_code == 409, r.text
+    assert "approved draft" in r.json()["detail"]
+    assert sent == []
 
-    # 4. A double-click does not reach the provider.
+    # 4. Founder approves a draft; the pacer's send: exactly one Klaviyo event.
+    first = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert first.status == "queued_to_klaviyo" and first.provider_accepted, first.reason
+    assert len(sent) == 1
+    assert sent[0]["body"]["data"]["attributes"]["unique_id"] == first.message_id
+    ev = db.query(WorkflowEvent).filter(WorkflowEvent.lead_id == lead.id,
+                                        WorkflowEvent.event_type == "WHATSAPP_QUEUED_TO_KLAVIYO").one()
+    assert ev.payload["unique_id"] == first.message_id
+    assert "98765" not in str(ev.payload), "the recorded destination is masked"
+
+    # 5. A double-click, or a second approved draft, does not reach Klaviyo.
     r = client.post("/api/v1/whatsapp/send", json={"lead_id": lead.id})
-    assert r.json()["status"] == "blocked" and "duplicate" in r.json()["reason"]
+    assert r.status_code == 409
+    assert "7 days" in r.json()["detail"]
+    again = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert again.status == "blocked" and "messaged in the last 7 days" in again.reason
     assert len(sent) == 1
-
-    # 5. Delivery is learned from the webhook, never assumed from the send.
-    r = client.post("/api/v1/whatsapp/webhook", headers=HOOK,
-                    json={"messageId": "wamid.sandbox.1", "status": "delivered"})
-    assert r.status_code == 200, r.text
-    db.refresh(row)
-    assert row.status == "DELIVERED"
 
     # 6. They reply STOP: revoked, with their words as the evidence.
     r = client.post("/api/v1/whatsapp/webhook", headers=HOOK,
@@ -141,9 +146,11 @@ def test_the_whatsapp_lifecycle_end_to_end(sandbox):
         WorkflowEvent.lead_id == lead.id,
         WorkflowEvent.event_type == "WHATSAPP_CONSENT_REVOKED").count() == 1
 
-    # 7. Nothing reaches them after that.
+    # 7. Nothing reaches them after that -- endpoint or approved draft.
     r = client.post("/api/v1/whatsapp/send", json={"lead_id": lead.id})
     assert r.status_code == 409 and "revoked" in r.text.lower()
+    late = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert late.status == "blocked" and "revoked" in late.reason.lower()
     assert len(sent) == 1, "one message in the whole lifecycle"
 
 

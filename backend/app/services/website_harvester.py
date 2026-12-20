@@ -240,6 +240,13 @@ def demote_chain_inboxes(db) -> dict:
     from app.models.models import B2BLead, WorkflowEvent
     from app.services.contact_trust import grant
 
+    # Founder rule 2026-10-07: shared/chain inboxes stay in trust; the
+    # one-outreach-per-address rule (shared_address_rule) is enforced at send
+    # time instead. Demoting here was undone by the trust sweep every cycle.
+    # CHAIN_INBOX_MODE=demote restores the old behaviour.
+    import os as _os
+    if (_os.getenv("CHAIN_INBOX_MODE", "one_per_address") or "").strip().lower() != "demote":
+        return {"demoted": 0, "details": [], "mode": "one_per_address"}
     rows = [l for l in db.query(B2BLead).all() if (l.email or "").strip()]
     counts = Counter(l.email.lower().strip() for l in rows)
 

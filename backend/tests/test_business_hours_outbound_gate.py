@@ -10,8 +10,17 @@ IST = ZoneInfo("Asia/Kolkata")
 
 def test_business_hours_allows_opening_and_closing(monkeypatch):
     monkeypatch.setenv("OUTREACH_BUSINESS_HOURS", "1")
-    assert bh.is_open(datetime(2026, 9, 23, 9, 0, tzinfo=IST))
-    assert bh.is_open(datetime(2026, 9, 23, 18, 0, tzinfo=IST))
+    # 2026-09-23 is a Wednesday
+    assert bh.is_open(datetime(2026, 9, 23, 9, 30, tzinfo=IST))
+    assert bh.is_open(datetime(2026, 9, 23, 18, 30, tzinfo=IST))
+    # 09:00 is outside the 09:30 window
+    assert not bh.is_open(datetime(2026, 9, 23, 9, 0, tzinfo=IST))
+
+
+def test_business_hours_blocks_sunday(monkeypatch):
+    monkeypatch.setenv("OUTREACH_BUSINESS_HOURS", "1")
+    # 2026-09-27 is Sunday
+    assert not bh.is_open(datetime(2026, 9, 27, 12, 0, tzinfo=IST))
 
 
 def test_business_hours_blocks_evening(monkeypatch):

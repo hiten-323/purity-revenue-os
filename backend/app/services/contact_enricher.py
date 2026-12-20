@@ -717,7 +717,7 @@ def _find_official_website(company: str, city: str) -> str:
     return ""
 
 
-def _scrape_website_full(website: str) -> dict:
+def _scrape_website_full(website: str, company: str = "") -> dict:
     """
     Deep-scrape a company website: homepage + /contact + /about + /contact-us.
     Extracts emails, phones, and WhatsApp links.
@@ -753,8 +753,15 @@ def _scrape_website_full(website: str) -> dict:
             emails.extend(new_emails)
 
             # Phone numbers
-            new_phones = _phones_near_company(html, company)
-            phones.extend(new_phones)
+            if company:
+                new_phones = _phones_near_company(html, company)
+            else:
+                new_phones = []
+            if not new_phones:
+                new_phones = _PHONE_RE.findall(html)
+            HARD_BLOCK = {"8591977190"}  # match last 10 digits;# 15 Dec 2026 (Hiten 10:53 PM IST): 7011988348 unblocked everywhere; only 8591977190 stays hard-blocked
+            valid_phones = [p for p in new_phones if re.sub(r"\D", "", p)[-10:] not in HARD_BLOCK]
+            phones.extend(valid_phones)
 
             # WhatsApp
             wa_matches = _WALINK_RE.findall(html)
@@ -840,18 +847,10 @@ def _indiamart_email(company: str, city: str) -> list[str]:
 
 def _guess_email_patterns(company: str, website: str = "") -> list[str]:
     """
-    Generate likely email addresses ONLY against a real, verified website
-    domain. Never invents a "{slug}.com" domain — that fabricates addresses
-    on non-existent domains which bounce NXDOMAIN and violate the real-data
-    policy. No verified website ⇒ no guess (email stays unknown).
+    Zero-fabrication policy: Never guess, pattern-generate, or synthesize contact emails.
+    Contact addresses must be directly discovered from authoritative first-party web sources.
     """
-    if not website:
-        return []
-    domain = re.sub(r'https?://(www\.)?', '', website).split('/')[0].strip('/').lower()
-    if not domain or "." not in domain:
-        return []
-    prefixes = ['info', 'contact', 'sales', 'business', 'enquiry', 'orders', 'procurement']
-    return [f"{p}@{domain}" for p in prefixes]
+    return []
 
 
 # Consumer mailbox providers. A B2B buyer may genuinely use one, but we cannot
@@ -943,20 +942,12 @@ def _is_personal_pattern_email(email: str, company: str) -> bool:
 
 def _is_fake_email(email: str, company: str) -> bool:
     """
-    Detect auto-generated / fake emails:
-    - domain is a slug of the company name (e.g. novadistributors.com for Nova Distributors)
-    - sequential/pattern firstnames: sunil.saxena@, karan.singh@, etc. with company-slug domain
+    Detect auto-generated / fabricated emails:
+    - sequential/pattern firstnames: sunil.saxena@, karan.singh@ with company-slug domain
+    Delegates to _is_personal_pattern_email so genuine company role mailboxes (sales@, info@, contact@)
+    are preserved while synthetic personal name combinations are flagged.
     """
-    if not email or "@" not in email:
-        return False
-    domain = email.split("@")[1].lower()
-    # Build slug from company name
-    slug = re.sub(r"[^a-z0-9]", "", company.lower())[:25]
-    # If domain starts with the company slug it's almost certainly generated
-    domain_base = domain.split(".")[0]
-    if slug and (domain_base.startswith(slug[:10]) or slug.startswith(domain_base[:10])):
-        return True
-    return False
+    return _is_personal_pattern_email(email, company)
 
 
 def find_lead_email(company: str, city: str, website: str = "", existing_email: str = "",
@@ -1000,7 +991,7 @@ def find_lead_email(company: str, city: str, website: str = "", existing_email: 
 
     def _run_website_scrape():
         if discovered_website:
-            return _scrape_website_full(discovered_website)
+            return _scrape_website_full(discovered_website, company=company)
         return {"emails": [], "phones": [], "whatsapp": "", "website": ""}
 
     def _run_google():
@@ -1059,11 +1050,10 @@ def find_lead_email(company: str, city: str, website: str = "", existing_email: 
         confidence = "HIGH" if hits >= 2 else "MEDIUM"
         source = next((s for s, emails in source_map.items() if best in emails), "unknown")
     else:
-        guesses = _guess_email_patterns(company, discovered_website)
-        best = guesses[0] if guesses else ""
-        confidence = "GUESSED" if best else "NONE"
-        source = "pattern_guess"
-        deduped = guesses
+        best = ""
+        confidence = "NONE"
+        source = "not_found"
+        deduped = []
 
     return {
         "email":              best,

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import date
@@ -93,8 +94,26 @@ def profile() -> str:
     return (os.getenv("NURAVEDA_PROFILE", "") or DEFAULT_PROFILE).strip()
 
 
+def _safe_health_detail(value: Any, limit: int = 240) -> str:
+    """Keep health/refusal diagnostics useful without logging secrets or phone numbers."""
+    text = str(value or "")
+    low = text.lower()
+    if "sarvam" in low and "402" in low and "no credits available" in low:
+        return "Sarvam TTS HTTP 402: no credits available"
+    text = re.sub(r"(?i)\b(?:sk-[A-Za-z0-9_-]{8,}|key_[A-Za-z0-9_-]{8,}|cur_[A-Za-z0-9_-]{8,})\b",
+                  "[credential redacted]", text)
+    text = re.sub(r"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+",
+                  r"\1=[REDACTED]", text)
+    text = re.sub(
+        r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\b|(?<!\d)(?:\+?\d[\s().-]*){7,}(?!\d)",
+        lambda m: m.group(0) if re.match(r"^\d{4}-\d{2}-\d{2}", m.group(0)) else "[phone redacted]",
+        text,
+    )
+    return text[:limit]
+
+
 def config_status() -> tuple[bool, str]:
-    """What is missing, named precisely, so the answer is actionable."""
+    """Whether the configured voice provider can actually dispatch right now."""
     if not enabled():
         return False, "NURAVEDA_ENABLED is not set to 1"
     secret = _secret()
@@ -103,17 +122,26 @@ def config_status() -> tuple[bool, str]:
                        "LIVEKIT_TOOL_SECRET the Node service runs with, or "
                        "/calls/dispatch returns 401.")
     if not secret.isascii():
-        # Caught in real setup: the value was 32 copies of U+2022, the bullet
-        # character — the MASKED display had been copied out of a dashboard
-        # instead of the value behind it. HTTP headers are latin-1, so this
-        # surfaced as "UnicodeEncodeError: 'latin-1' codec can't encode
-        # characters in position 0-31", which tells you nothing about the
-        # actual mistake. Say the actual mistake.
         return False, ("NURAVEDA_TOOL_SECRET contains non-ASCII characters. "
                        "The usual cause is copying a masked value (••••) from "
-                       "a dashboard rather than the secret behind it. HTTP "
-                       "headers are latin-1, so this cannot be sent.")
-    return True, f"configured for {base_url()} profile={profile()}"
+                       "a dashboard rather than the secret behind it.")
+
+    status = health()
+    if not status["reachable"]:
+        detail = status.get("error") or f"HTTP {status.get('http_status')}"
+        return False, f"voice health check unavailable: {_safe_health_detail(detail)}"
+    if status["dispatch_paused"]:
+        kind = status.get("dispatch_pause_kind") or "unspecified"
+        reason = status.get("dispatch_pause_reason") or "provider dispatch is paused"
+        return False, f"dispatch paused ({kind}): {_safe_health_detail(reason)}"
+    if not status["operational"]:
+        return False, (
+            "voice sidecar unhealthy: "
+            f"dispatch_mode={status.get('dispatch_mode')!r}, "
+            f"live={status.get('live')!r}, "
+            f"dispatch_pause_state={status.get('dispatch_pause_known')!r}"
+        )
+    return True, f"configured and dispatch-ready for {base_url()} profile={profile()}"
 
 
 def _request(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
@@ -141,21 +169,41 @@ def _request(method: str, path: str, payload: dict | None = None) -> tuple[int, 
 
 
 def health() -> dict[str, Any]:
-    """Is the sidecar up, and is it in live or dry-run mode?
+    """Report reachability separately from actual dispatch readiness.
 
-    dispatch_mode is the service's own kill switch and is reported verbatim.
-    A caller should not assume 'reachable' means 'will actually dial'.
+    A live/reachable sidecar with dispatch_pause.paused=true is NOT operational.
+    Missing pause state also fails closed because readiness cannot be verified.
     """
     status, body = _request("GET", "/health")
+    pause = body.get("dispatch_pause")
+    # Explicit JSON null means the sidecar has no active pause; an absent
+    # field remains unknown and fails closed.
+    pause_known = 'dispatch_pause' in body and (pause is None or (isinstance(pause, dict) and 'paused' in pause))
+    dispatch_paused = bool(pause.get("paused") is True) if isinstance(pause, dict) else False
+    dispatch_mode = body.get("dispatch_mode")
+    live = body.get("live") is True
+    reachable = status == 200 and body.get("ok") is True
+    operational = (
+        reachable and pause_known and not dispatch_paused
+        and dispatch_mode == "live" and live
+    )
+    pause_reason = _safe_health_detail(pause.get("reason")) if isinstance(pause, dict) else ""
     return {
-        "reachable": status == 200,
+        "reachable": reachable,
         "http_status": status,
-        "dispatch_mode": body.get("dispatch_mode"),
-        "live": bool(body.get("live")),
+        "healthy": operational,
+        "operational": operational,
+        "state": "paused" if dispatch_paused else ("healthy" if operational else "unhealthy"),
+        "dispatch_paused": dispatch_paused,
+        "dispatch_pause_known": pause_known,
+        "dispatch_pause_kind": pause.get("kind") if isinstance(pause, dict) else None,
+        "dispatch_pause_reason": pause_reason,
+        "dispatch_mode": dispatch_mode,
+        "live": live,
         "livekit_configured": bool(body.get("livekit_agent_configured")),
         "queue": body.get("queue"),
         "in_dnd_now": body.get("in_dnd_now"),
-        "error": body.get("error"),
+        "error": _safe_health_detail(body.get("error")) if body.get("error") else None,
     }
 
 

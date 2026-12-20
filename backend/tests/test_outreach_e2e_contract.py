@@ -43,6 +43,7 @@ def lead(db, **kw):
         email_trust="VERIFIED",
         email_confidence=80,
         email_verification_status="VALID",
+        email_mx_valid=True,   # 4 Nov 2026: a VALID verdict implies a real MX (may_send now reads it)
         website="https://example.com",
         maps_rating=4.5,
         coffee_buying_score=70,
@@ -173,11 +174,12 @@ def _dry_voice(monkeypatch):
 
     calls = []
 
-    def fake_place_call(lead_obj, context=None, scheduled_at=None):
+    def fake_place_call(lead_obj, context=None, scheduled_at=None, **kwargs):
         calls.append((lead_obj.id, context))
         return Result()
 
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
+    monkeypatch.setenv("AI_CALL_BUSINESS_HOURS", "0")
     monkeypatch.setattr(voice_router, "config_status", lambda: (True, "configured"))
     monkeypatch.setattr(voice_router, "active", lambda: "nuraveda")
     monkeypatch.setattr(voice_router, "place_call", fake_place_call)
@@ -194,7 +196,7 @@ def _dnd_registry(tmp_path, monkeypatch, *numbers):
 
 
 def _whatsapp_consented_lead(db, **kw):
-    kw.setdefault("phone", "9876543210")
+    kw.setdefault("phone", "9814012345")
     kw.setdefault("segment", "cafe")
     kw.setdefault("estimated_value", 50000)
     kw.setdefault("proposal_suggested_margin", 70)
@@ -218,16 +220,18 @@ def test_whatsapp_consent_does_not_license_a_second_ai_call(db, tmp_path, monkey
 
     assert ok is False
     assert reason.startswith("cold_call_refused"), reason
-    assert "retry is allowed only when ai_retry_after is due" in reason
+    assert "once per lead" in reason
     assert calls == []
 
 
 def test_whatsapp_consent_does_not_skip_the_dnd_registry(db, tmp_path, monkeypatch):
     from app.services.calling_agent import CallingAgentService
 
-    _dnd_registry(tmp_path, monkeypatch, "9876543210")
+    _dnd_registry(tmp_path, monkeypatch, "9814012345")
     calls = _dry_voice(monkeypatch)
     l = _whatsapp_consented_lead(db)
+    from tests.cohort_fixture import admit
+    admit(monkeypatch, db, [l], calls=True)
 
     ok, reason = CallingAgentService.trigger_vapi_call(db, l)
 
@@ -244,6 +248,8 @@ def test_a_consented_lead_is_still_called_once_as_a_qualification_call(db, tmp_p
     _dnd_registry(tmp_path, monkeypatch)
     calls = _dry_voice(monkeypatch)
     l = _whatsapp_consented_lead(db)
+    from tests.cohort_fixture import admit
+    admit(monkeypatch, db, [l], calls=True)
 
     ok, reason = CallingAgentService.trigger_vapi_call(db, l)
 

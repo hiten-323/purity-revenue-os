@@ -67,7 +67,7 @@ def generate_brief(db: Session) -> dict:
             action_name = f"Call {l.company} to Book Meeting"
             time_req = 0.25
         elif status_upper == "MEETING_COMPLETED":
-            action_name = f"Send Sample Kit to {l.company}"
+            action_name = f"Offer Variety Box starter pack (Rs 877) to {l.company}"
             time_req = 0.083
         elif status_upper == "FEEDBACK_PENDING":
             action_name = f"Call {l.company} for Feedback"
@@ -145,7 +145,7 @@ def generate_brief(db: Session) -> dict:
     
     q5 = [
         f"Call {best_action_lead.company if best_action_lead else 'XYZ Distributor'} (Potential {fmt_val(best_action_rev)})",
-        f"Send Sample Kit to {active[0].company if len(active) > 0 else 'ABC Tech'}",
+        f"Offer Variety Box starter pack (Rs 877) to {active[0].company if len(active) > 0 else 'ABC Tech'}",
         f"Approve Bid for {active[1].company if len(active) > 1 else 'Railway Tender'}"
     ]
     
@@ -219,6 +219,37 @@ def _founder_calls_waiting(db: Session) -> list[dict]:
                     "callback": b.get("requested_callback"),
                     "since": item.requested_at.strftime("%d %b %H:%M") if item.requested_at else ""})
     return out
+
+def _send_founder_email_through_shared_cap(msg, sender: str, password: str, recipient: str) -> dict:
+    """Send an internal Zoho email while consuming the shared account quota."""
+    import smtplib
+    from app.services import human_pace as hp
+
+    ok, reason = hp.reserve_server_slot_any_lane()
+    if not ok:
+        return {"sent": False, "reason": reason}
+    try:
+        from app.services.email_sender import _sender_hard_guard
+        guard_ok, guard_reason = _sender_hard_guard()
+        if not guard_ok:
+            return {"sent": False, "reason": guard_reason}
+        with smtplib.SMTP("smtp.zoho.in", 587, timeout=30) as smtp:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+            smtp.login(sender, password)
+            smtp.sendmail(sender, [recipient], msg.as_string())
+        hp.record_daily_sent()
+        try:
+            hp.log_server_send(recipient, msg.get("Subject", "Founder notification"))
+        except Exception:
+            pass
+        return {"sent": True, "to": recipient}
+    except Exception as exc:
+        return {"sent": False, "reason": str(exc)[:240]}
+    finally:
+        hp.release_server_slot()
+
 
 def send_brief(brief: dict) -> dict:
     """Email the daily brief to Hiten. No-op if SMTP not configured."""
@@ -311,16 +342,7 @@ Purity Beans AI Revenue OS
     msg["To"]      = recipient
     msg.attach(MIMEText(text, "plain", "utf-8"))
 
-    try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as smtp:
-            smtp.ehlo()
-            smtp.starttls()
-            smtp.ehlo()
-            smtp.login(sender, password)
-            smtp.sendmail(sender, recipient, msg.as_string())
-        return {"sent": True, "to": recipient}
-    except Exception as e:
-        return {"sent": False, "reason": str(e)}
+    return _send_founder_email_through_shared_cap(msg, sender, password, recipient)
 
 
 def send_founder_system_email(subject: str, body: str) -> dict:
@@ -339,8 +361,4 @@ def send_founder_system_email(subject: str, body: str) -> dict:
     msg["Subject"] = subject
     msg["From"] = sender
     msg["To"] = recipient
-    with smtplib.SMTP("smtp.zoho.in", 587, timeout=30) as smtp:
-        smtp.starttls()
-        smtp.login(sender, password)
-        smtp.sendmail(sender, [recipient], msg.as_string())
-    return {"sent": True}
+    return _send_founder_email_through_shared_cap(msg, sender, password, recipient)

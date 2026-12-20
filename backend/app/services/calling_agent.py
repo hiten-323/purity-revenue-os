@@ -2,26 +2,27 @@ from datetime import datetime, timedelta
 from app.models.models import B2BLead
 from app.services.founder_call_pipeline import (
     CALLABLE_SEGMENTS as _CALLABLE_SEGMENTS,
+    MAX_AI_CALL_ATTEMPTS_PER_LEAD as _MAX_ATTEMPTS,
     normalize_company as _normalize_company,
 )
 
 
 class CallingAgentService:
-    AI_CALLING_VERSION = "2.0-PRODUCTION"
-    AI_CALLING_FROZEN = False
-    ARCHITECTURE_STATUS = "PRODUCTION"
+    AI_CALLING_VERSION = "1.0-RC1"
+    AI_CALLING_FROZEN = True
+    ARCHITECTURE_STATUS = "RC1_APPROVED"
     CALLING_ENGINE_ENABLED = True
     VOICE = "hi-IN-MadhurNeural"
     DEFAULT_REALIZATION_PER_KG = 1400.0
     AUTO_SAMPLE_DISPATCH = False
     AUTO_ORDER_BOOKING = False
     DNC_ENABLED = True
-    MAX_CALL_ATTEMPTS = 3
-    COOLDOWN_DAYS = 14
+    # The pipeline owns the attempt budget and the retry cooldown now
+    # (MAX_AI_CALL_ATTEMPTS_PER_LEAD, 72h window scheduling). These aliases
+    # keep historical callers (e.g. endpoints.py objection handling) on the
+    # same number without a second copy of the policy.
+    MAX_CALL_ATTEMPTS = _MAX_ATTEMPTS
     CALL_CAMPAIGN_MARGIN_TARGET = 500000.0
-    # No artificial fleet-wide call ceiling; the pipeline owns safety gates.
-    MAX_CALLS_PER_DAY = 10**9
-    MAX_CALL_COST_PER_DAY = float("inf")
     FOUNDER_OVERRIDE_ENABLED = True
     CALLABLE_SEGMENTS = _CALLABLE_SEGMENTS
 
@@ -58,18 +59,6 @@ class CallingAgentService:
         return CallingAgentService.DEFAULT_REALIZATION_PER_KG
 
     @staticmethod
-    def check_daily_limits(db) -> tuple[int, float]:
-        """Delegate to the pipeline's 24h counter.
-
-        The previous implementation used SQLite's strftime() against
-        CallHistory.call_date, which is a no-op (or an error) on Neon
-        Postgres -- so the 'daily cap' silently did not cap in production.
-        One counter, the one may_place_ai_call's caller already uses.
-        """
-        from app.services.founder_call_pipeline import calls_placed_today
-        return calls_placed_today(db), 0.0
-
-    @staticmethod
     def check_eligibility(
         db,
         lead: B2BLead,
@@ -78,8 +67,10 @@ class CallingAgentService:
         """Process-wide arming + the one calling authority.
 
         Per-lead permission is founder_call_pipeline.may_place_ai_call.
-        This function adds the switches and the daily cap that are not
-        properties of a lead.
+        This function adds the switches and the dial window that are not
+        properties of a lead. There is no fleet-wide volume ceiling: inside
+        the business-hours window every eligible lead is processed, bounded
+        only by the per-lead gates (max 3 attempts, cooldown, calendar day).
 
         low_margin is deliberately gone. estimated_value is 0 on most cafes,
         so a 'safety' floor of Rs25k refused the priority segment without
@@ -96,10 +87,13 @@ class CallingAgentService:
             return False, "AI_CALLING_ENABLED is not set to 1 -- no outbound AI calls"
 
         from app.services import founder_call_pipeline as pipeline
-        if pipeline.daily_budget_remaining(db) <= 0:
-            return False, (
-                f"daily_ai_call_cap_reached: {pipeline.MAX_AI_CALLS_PER_DAY} placed in the last 24h"
-            )
+        hours_ok, hours_why = pipeline.call_hours_open(lead=lead)
+        if not hours_ok:
+            from app.observability import REFUSED, decision
+            decision("ai_call.business_hours", REFUSED,
+                     "dispatch window closed; nothing is reserved or dialled",
+                     lead=lead)
+            return False, f"business_hours_closed: {hours_why}"
 
         may_call, why = pipeline.may_place_ai_call(lead)
         if not may_call:
@@ -107,8 +101,16 @@ class CallingAgentService:
         return True, why
 
     @staticmethod
-    def _place_qualification_call(db, lead: B2BLead, pipeline, scheduled_at=None) -> tuple[bool, str]:
-        """Place the disclosed cold qualification call through the sole voice authority."""
+    def _place_qualification_call(db, lead: B2BLead, pipeline, scheduled_at=None,
+                                  dry_run: bool = False) -> tuple[bool, str]:
+        """Place the disclosed cold qualification call through the sole voice authority.
+
+        The attempt is RESERVED (one atomic ledger row) before the network
+        dial and committed — the reservation is durable, so a crash between
+        reserve and dispatch can never re-dial or lose the attribution — then
+        either marked dispatched on success or released on a provider refusal
+        that never rang: release is for KNOWN not-answered states only.
+        """
         from app.services import voice_quality
         from app.services import voice_router
         from app.services.outreach_learning import build_learning_context
@@ -127,10 +129,22 @@ class CallingAgentService:
         if refusal:
             return False, f"cold_call_refused: {refusal}"
 
+        reserved, reserve_reason = pipeline.begin_ai_attempt(db, lead)
+        if not reserved:
+            return False, reserve_reason
+
+        opener_variant = (call_brief or {}).get("opener_variant")
+        chosen_opening = pipeline.opening_for(lead, opener_variant=opener_variant)
+        ok_disc, why_disc = pipeline.script_discloses(chosen_opening)
+        if not ok_disc:
+            # Safety: never dial a non-disclosing experiment line; fall back to baseline.
+            chosen_opening = pipeline.opening_for(lead)
         result = voice_router.place_call(
             lead,
+            db=db,
             context={
-                "opening": pipeline.opening_for(lead),
+
+                "opening": chosen_opening,
                 "questions": questions,
                 "learning": {
                     "summary": learning.get("summary", ""),
@@ -151,8 +165,11 @@ class CallingAgentService:
                 **brief_ctx,
             },
             scheduled_at=scheduled_at,
+            dry_run=dry_run,
         )
         if not result.placed:
+            pipeline.release_ai_call_attempt(db, lead, reason=result.error)
+            db.commit()
             return False, f"provider_refused: {result.error}"
 
         # Persist exactly what cross-lead experience influenced this call.
@@ -173,16 +190,9 @@ class CallingAgentService:
             occurred_at=datetime.utcnow(),
         ))
 
-        pipeline.advance(
-            lead,
-            db,
-            pipeline.AI_CALL_ATTEMPTED,
-            note="disclosed AI qualification call placed",
-        )
-        lead.ai_call_count = (lead.ai_call_count or 0) + 1
+        pipeline.mark_ai_call_dispatched(lead, db)
         lead.call_status = "CALLING"
         lead.call_provider = voice_router.active()
-        lead.last_call_date = datetime.utcnow()
         db.commit()
         # Opened only after the lead state is durable, in its own commit, so
         # a learning-side failure can never roll back the dial bookkeeping.
@@ -196,7 +206,8 @@ class CallingAgentService:
         return True, f"qualification_call_placed: {result.provider_call_id}"
 
     @staticmethod
-    def trigger_vapi_call(db, lead: B2BLead, scheduled_at=None) -> tuple[bool, str]:
+    def trigger_vapi_call(db, lead: B2BLead, scheduled_at=None,
+                          dry_run: bool = False) -> tuple[bool, str]:
         """Backward-compatible entry point; all voice execution is routed centrally.
 
         The historical name is retained for callers that have not migrated yet.
@@ -206,13 +217,19 @@ class CallingAgentService:
         the provider's normal dispatch delay, for an operator-requested
         immediate test call. None (the default) changes nothing for every
         existing caller, including Smart Outreach.
+
+        dry_run: pass through to voice_router.place_call so the whole stack
+        (eligibility, reservation, ledger) can be exercised without a real
+        dial. Provider placement is then reported, not performed.
         """
         from app.services import founder_call_pipeline as pipeline
         from app.services import voice_router
 
         eligible, reason = CallingAgentService.check_eligibility(db, lead)
         if not eligible:
-            if reason.startswith("AI_CALLING_") or reason.startswith("daily_") or reason == "calling_engine_disabled":
+            if (reason.startswith("AI_CALLING_")
+                    or reason.startswith("business_hours_closed")
+                    or reason == "calling_engine_disabled"):
                 return False, reason
             return False, f"cold_call_refused: {reason}"
 
@@ -220,14 +237,12 @@ class CallingAgentService:
         if not cfg_ok:
             return False, f"voice_not_configured: {cfg_reason}"
 
-        # Every AI call is a cold qualification call, including for a lead with
-        # consent_status EXPLICIT. That consent is only ever recorded for email
-        # or WhatsApp (the AI-call WhatsApp opt-in, an inbound WhatsApp reply,
-        # the call sheet's "OK to email/WhatsApp?"). It used to unlock a
-        # "consented call" path that skipped the DND registry scrub and the
-        # one-call rule. Nothing records consent to be called, so no lead
-        # bypasses may_place_ai_call -- check_eligibility already ran it.
-        return CallingAgentService._place_qualification_call(db, lead, pipeline, scheduled_at=scheduled_at)
+        from app.services.outbound_cohort import call_refusal
+        refused = call_refusal(lead, db)
+        if refused:
+            return False, "cold_call_refused: " + refused
+        return CallingAgentService._place_qualification_call(
+            db, lead, pipeline, scheduled_at=scheduled_at, dry_run=dry_run)
 
     @staticmethod
     def get_campaign_preview(db) -> tuple[list[B2BLead], float, float]:

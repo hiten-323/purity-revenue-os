@@ -61,11 +61,12 @@ def captured(monkeypatch):
 
     import app.database.database as dbmod
     from app.services import deliverability as deliv
+    from app.services import business_hours as bh
 
     _CapturedSMTP.sent = []
     monkeypatch.setattr(es.smtplib, "SMTP", _CapturedSMTP)
     monkeypatch.setattr(es, "SENDER_PASSWORD", "test-password")
-    monkeypatch.setenv("OUTREACH_BUSINESS_HOURS", "0")
+    monkeypatch.setattr(bh, bh.is_open.__name__, lambda now=None: True)
     # The NXDOMAIN gate does a real DNS lookup; this suite must not.
     monkeypatch.setattr(es, "domain_is_deliverable", lambda addr: True)
     # Gate B (volume/pace/provider health) fails closed without a database,
@@ -74,6 +75,7 @@ def captured(monkeypatch):
     monkeypatch.setattr(
         deliv, "check_send_allowed",
         lambda db: types.SimpleNamespace(allowed=True, reason="stubbed for test"))
+    monkeypatch.setattr("app.services.outbound_cohort.email_refusal", lambda *a, **k: None)
     return _CapturedSMTP
 
 

@@ -156,25 +156,64 @@ def _consented(db):
                  whatsapp_number="9876543210")
 
 
-def test_a_second_send_minutes_after_the_first_is_refused(db):
-    lead = _consented(db)
-    db.add(WorkflowEvent(lead_id=lead.id, event_type="WHATSAPP_SENT", channel="whatsapp",
+def test_a_second_send_minutes_after_the_first_is_refused(db, monkeypatch, tmp_path):
+    """Klaviyo path: the first message goes out once; a second founder-approved
+    draft minutes later is refused by the 7-day rule and never reaches Klaviyo."""
+    from wa_klaviyo_harness import klaviyo_on, ai_call_consented, approved_draft, wa_events
+
+    klaviyo = klaviyo_on(monkeypatch, tmp_path)
+    lead = ai_call_consented(db)
+
+    first = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert first.status == "queued_to_klaviyo" and first.provider_accepted
+    assert len(klaviyo.calls) == 1
+    body = klaviyo.calls[0]["body"]["data"]["attributes"]
+    assert body["unique_id"] == first.message_id == f"pb-wa-{lead.id}-{body['properties']['draft_id']}"
+    assert set(body["properties"]) <= {"template_key", "draft_id", "name", "company"}
+    assert len(wa_events(db, lead, "WHATSAPP_QUEUED_TO_KLAVIYO")) == 1
+
+    # The same draft cannot be replayed: it is SENT now.
+    again = send_whatsapp(lead, "", db=db, approved_draft_id=body["properties"]["draft_id"])
+    assert again.status == "blocked" and (
+        "approved draft" in again.reason or "7 days" in again.reason)
+
+    # A brand-new approved draft minutes later: refused, not queued.
+    second = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert second.status == "blocked" and "messaged in the last 7 days" in second.reason
+    assert len(klaviyo.calls) == 1, "the second send never reached Klaviyo"
+    assert len(wa_events(db, lead, "WHATSAPP_QUEUED_TO_KLAVIYO", "WHATSAPP_SEND_UNCONFIRMED")) == 1
+
+
+@pytest.mark.parametrize("earlier", ["WHATSAPP_SENT", "WHATSAPP_SEND_UNCONFIRMED", "WHATSAPP_QUEUED_TO_KLAVIYO"])
+def test_any_recorded_whatsapp_since_consent_blocks_a_new_send(db, monkeypatch, tmp_path, earlier):
+    from wa_klaviyo_harness import klaviyo_on, ai_call_consented, approved_draft
+
+    klaviyo = klaviyo_on(monkeypatch, tmp_path)
+    lead = ai_call_consented(db)
+    db.add(WorkflowEvent(lead_id=lead.id, event_type=earlier, channel="whatsapp",
+                         payload={"unique_id": f"pb-wa-{lead.id}-old"},
                          occurred_at=datetime.utcnow() - timedelta(minutes=2)))
     db.commit()
+    r = send_whatsapp(lead, "catalogue", db=db, approved_draft_id=approved_draft(lead.id))
+    assert r.status == "blocked" and "messaged in the last 7 days" in r.reason
+    assert klaviyo.calls == []
 
-    r = send_whatsapp(lead, "catalogue", db=db)
-    assert r.status == "blocked" and "duplicate" in r.reason
 
-
-def test_a_follow_up_days_later_is_not_mistaken_for_a_duplicate(db):
-    lead = _consented(db)
+def test_a_follow_up_days_later_is_not_mistaken_for_a_duplicate(db, monkeypatch, tmp_path):
+    from wa_klaviyo_harness import klaviyo_on, ai_call_consented, approved_draft, _TEST_ALLOW
+    # Isolate the no-profile branch with a fake provider; never read production .env.
+    klaviyo_on(monkeypatch, tmp_path, subscribed=False)
+    lead = ai_call_consented(db)
+    _TEST_ALLOW.add(lead.id)
+    from app.services import outbound_cohort
+    monkeypatch.setattr(outbound_cohort, "allow_list_ids", lambda: frozenset({lead.id}))
     db.add(WorkflowEvent(lead_id=lead.id, event_type="WHATSAPP_SENT", channel="whatsapp",
-                         occurred_at=datetime.utcnow() - timedelta(days=3)))
+                         occurred_at=datetime.utcnow() - timedelta(days=8)))
     db.commit()
 
-    r = send_whatsapp(lead, "follow-up", db=db)
+    r = send_whatsapp(lead, "follow-up", db=db, approved_draft_id=approved_draft(lead.id))
     assert "duplicate" not in (r.reason or "")
-    assert r.status == "not_configured", "reached the transport, which is switched off"
+    assert r.status == "blocked" and "UNSUBSCRIBED" in (r.reason or ""), r.reason
 
 
 # ── the webhook itself, over HTTP ────────────────────────────────────────────
@@ -250,6 +289,7 @@ def test_a_lost_answer_is_unknown_not_failed(monkeypatch):
     from app.services import whatsapp_aisensy as transport
 
     _configured(monkeypatch)
+    monkeypatch.setattr("app.services.outbound_cohort.before_aisensy", lambda *a, **k: None)
     r = transport.send_template("9876543210", "Purity Outreach",
                                 client=_raising(httpx.ReadTimeout("slow")))
     assert r.status == "unknown"
@@ -261,29 +301,64 @@ def test_a_connection_that_never_opened_is_a_plain_failure(monkeypatch):
     from app.services import whatsapp_aisensy as transport
 
     _configured(monkeypatch)
+    monkeypatch.setattr("app.services.outbound_cohort.before_aisensy", lambda *a, **k: None)
     r = transport.send_template("9876543210", "Purity Outreach",
                                 client=_raising(httpx.ConnectError("refused")))
     assert r.status == "failed"
 
 
-def test_an_unknown_send_blocks_the_immediate_retry(db, monkeypatch):
-    from app.services import whatsapp_aisensy as transport
-    from app.services.whatsapp_aisensy import SendResult
+@pytest.mark.parametrize("reply", ["timeout", 500], ids=["transport-timeout", "http-500"])
+def test_an_unknown_send_blocks_the_immediate_retry(db, monkeypatch, tmp_path, reply):
+    """Klaviyo path: an emit whose outcome is unknown (timeout, 5xx) may still
+    have reached Klaviyo, so it is recorded as WHATSAPP_SEND_UNCONFIRMED and
+    the retry -- same draft or a new one -- never reaches Klaviyo again."""
+    import httpx
+    from wa_klaviyo_harness import klaviyo_on, ai_call_consented, approved_draft, wa_events
 
-    lead = _consented(db)
-    monkeypatch.setattr(transport, "send_template",
-                        lambda *a, **k: SendResult(status="unknown", reason="ReadTimeout"))
-    first = send_whatsapp(lead, "catalogue", db=db)
+    script = [httpx.ReadTimeout("timed out") if reply == "timeout" else reply]
+    klaviyo = klaviyo_on(monkeypatch, tmp_path, script=script)
+    lead = ai_call_consented(db)
+    did = approved_draft(lead.id)
+
+    first = send_whatsapp(lead, "catalogue", db=db, approved_draft_id=did)
     db.commit()
-    assert first.status == "unknown"
+    assert first.status == "failed" and not first.provider_accepted
+    assert first.message_id, "the unique_id is kept so the attempt is traceable"
     assert len(_events(db, lead, "WHATSAPP_SEND_UNCONFIRMED")) == 1
+    assert _events(db, lead, "WHATSAPP_QUEUED_TO_KLAVIYO") == []
+    assert len(klaviyo.calls) == 1
 
-    calls = []
-    monkeypatch.setattr(transport, "send_template",
-                        lambda *a, **k: calls.append(1) or SendResult(status="sent"))
-    again = send_whatsapp(lead, "catalogue", db=db)
-    assert again.status == "blocked" and "duplicate" in again.reason
-    assert calls == [], "the retry never reached the provider"
+    same = send_whatsapp(lead, "catalogue", db=db, approved_draft_id=did)
+    assert same.status == "blocked" and (
+        "approved draft" in same.reason or "7 days" in same.reason)
+
+    again = send_whatsapp(lead, "catalogue", db=db, approved_draft_id=approved_draft(lead.id))
+    assert again.status == "blocked" and "messaged in the last 7 days" in again.reason
+    assert len(klaviyo.calls) == 1, "the retry never reached the provider"
+
+
+def test_only_a_recorded_non_delivery_frees_the_retry(db, monkeypatch, tmp_path):
+    """The one sanctioned way past the 7-day rule: Klaviyo is on record as
+    never delivering that exact unique_id (WHATSAPP_NOT_DELIVERED)."""
+    from wa_klaviyo_harness import klaviyo_on, ai_call_consented, approved_draft
+    from app.services import whatsapp_pacer as pacer
+
+    klaviyo = klaviyo_on(monkeypatch, tmp_path)
+    lead = ai_call_consented(db)
+    first = send_whatsapp(lead, "", db=db, approved_draft_id=approved_draft(lead.id))
+    assert first.status == "queued_to_klaviyo"
+    db.add(WorkflowEvent(lead_id=lead.id, event_type="WHATSAPP_NOT_DELIVERED", channel="whatsapp",
+                         payload={"unique_id": "pb-wa-%s-someone-else" % lead.id},
+                         occurred_at=datetime.utcnow()))
+    db.commit()
+    ok, why = pacer.eligible(db, lead)
+    assert not ok and "7 days" in why, "a non-delivery for a different id frees nothing"
+
+    db.add(WorkflowEvent(lead_id=lead.id, event_type="WHATSAPP_NOT_DELIVERED", channel="whatsapp",
+                         payload={"unique_id": first.message_id}, occurred_at=datetime.utcnow()))
+    db.commit()
+    assert pacer.eligible(db, lead) == (True, "eligible")
+    assert len(klaviyo.calls) == 1
 
 
 def test_smart_outreach_does_not_retry_an_unknown_send(db):

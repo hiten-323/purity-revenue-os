@@ -96,7 +96,7 @@ def count_pool(db) -> dict:
         ok, _ = tp.may_send(lead)
         if ok: eligible += 1
         if t == tp.VALIDATED: validated += 1
-        if t in tp.MAY_SEND:
+        if t in (tp.VERIFIED, tp.TRUSTED, tp.ACTIVE):
             if c >= tp.CONFIDENCE_FLOOR: verified_hi += 1
             else: verified_lo += 1
     return {"email_eligible": eligible, "VALIDATED": validated,

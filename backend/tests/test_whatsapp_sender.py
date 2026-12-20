@@ -127,17 +127,25 @@ class WhatsAppSenderTests(unittest.TestCase):
         """
         from app.services import whatsapp_aisensy as transport
 
-        keys = ("AISENSY_ENABLED", "AISENSY_API_KEY", "WHATSAPP_TEMPLATE", "WHATSAPP_CAMPAIGN_LIVE")
+        keys = ("WHATSAPP_PROVIDER", "AISENSY_ENABLED", "AISENSY_API_KEY", "WHATSAPP_TEMPLATE", "WHATSAPP_CAMPAIGN_LIVE")
         old_env = {k: os.environ.get(k) for k in keys}
         old_client = transport.httpx.Client
         try:
+            os.environ["WHATSAPP_PROVIDER"] = "aisensy"
             os.environ["AISENSY_ENABLED"] = "1"
             os.environ["AISENSY_API_KEY"] = "test-key"
             os.environ["WHATSAPP_TEMPLATE"] = "test_campaign"
             os.environ["WHATSAPP_CAMPAIGN_LIVE"] = "1"
             transport.httpx.Client = _FakeClient
-
-            result = ws.send_whatsapp(self.lead, "hello")
+            self.lead.consent_phone = self.lead.whatsapp_number
+            self.lead.evidence_sha256 = "ab" * 32
+            from unittest.mock import patch
+            with patch("app.services.gate1_holds.provider_subscription_allows",
+                       return_value=(True, "SUBSCRIBED")), \
+                 patch("app.services.outbound_cohort.whatsapp_refusal", return_value=None), \
+                 patch("app.services.outbound_cohort.before_aisensy", return_value=None), \
+                 patch("app.services.business_hours.is_open", return_value=True):
+                result = ws.send_whatsapp(self.lead, "hello")
             self.assertEqual(result.status, "sent")
             self.assertTrue(result.provider_accepted)
             self.assertFalse(result.delivery_confirmed)

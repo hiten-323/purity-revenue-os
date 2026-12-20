@@ -48,7 +48,14 @@ SOURCES = {
         "told the founder on a call",
     "WHATSAPP_INBOUND":
         "messaged the business number first, which is opt-in under Meta's rules",
+    # 7 Dec 2026 (Hiten 2:35 PM IST, Meta opt-in risk accepted after one warning):
+    # recorded with consent_status NO_OBJECTION, never EXPLICIT. See whatsapp_no_objection.py.
+    "AI_CALL_NO_OBJECTION":
+        "reached on a connected AI call, spoke with the agent and gave no clear no to WhatsApp",
 }
+
+NO_OBJECTION = "NO_OBJECTION"
+_STOPPED = {"REVOKED", "OPT_OUT", "REFUSED", "UNSUBSCRIBED"}
 
 CONSENT_GRANTED = "EXPLICIT"
 
@@ -63,7 +70,8 @@ def destination(lead, supplied_number: str = "") -> str:
     ).strip()
 
 
-def record(lead, db, *, source: str, evidence: str, message_id: str = "", create_next_action: bool = True) -> dict:
+def record(lead, db, *, source: str, evidence: str, message_id: str = "", create_next_action: bool = True,
+           status: str = CONSENT_GRANTED) -> dict:
     """Record WhatsApp consent, or explain why it was not recorded.
 
     Returns a dict rather than raising on the ordinary refusals, because the
@@ -107,13 +115,21 @@ def record(lead, db, *, source: str, evidence: str, message_id: str = "", create
 
     from app.services.identity import digits_only
 
-    already = (getattr(lead, "consent_status", "") or "").upper() == CONSENT_GRANTED
+    status = (status or CONSENT_GRANTED).upper()
+    if status not in (CONSENT_GRANTED, NO_OBJECTION):
+        raise ValueError(f"{status!r} is not a consent status record() writes")
+    if (status == NO_OBJECTION) != (source == "AI_CALL_NO_OBJECTION"):
+        raise ValueError("NO_OBJECTION status goes only with source AI_CALL_NO_OBJECTION")
+    _cur = (getattr(lead, "consent_status", "") or "").upper()
+    if status == NO_OBJECTION and _cur in ({CONSENT_GRANTED, "OPTED_IN"} | _STOPPED):
+        return {"recorded": False, "reason": f"consent_status={_cur} is kept; no-objection never overrides it"}
+    already = _cur == status
     same_number = digits_only(getattr(lead, "consent_phone", "") or "") == digits_only(number)
     if already and same_number:
         return {"recorded": False, "reason": "consent already on record for this number",
                 "consent_phone": number}
 
-    lead.consent_status = CONSENT_GRANTED
+    lead.consent_status = status
     lead.consent_source = source
     lead.consent_timestamp = now
     lead.consent_phone = number
@@ -125,7 +141,7 @@ def record(lead, db, *, source: str, evidence: str, message_id: str = "", create
         actor="SYSTEM", channel="whatsapp",
         payload={"source": source, "basis": SOURCES[source],
                  "evidence": evidence[:1000], "message_id": message_id,
-                 "consent_phone": number,
+                 "consent_phone": number, "consent_status": status,
                  "evidence_sha256": hashlib.sha256(evidence.encode("utf-8")).hexdigest()},
         occurred_at=now))
 
@@ -232,15 +248,15 @@ def capture_whatsapp_inbound(lead, db, *, sender: str, text: str, message_id: st
         revoke(lead, db, evidence=text[:1000], source="WHATSAPP_INBOUND")
         return {"recorded": False, "revoked": True, "reason": "asked us to stop on WhatsApp"}
 
-    if (getattr(lead, "consent_status", "") or "").upper() == "REVOKED":
+    if (getattr(lead, "consent_status", "") or "").upper() in _STOPPED:
         db.add(WorkflowEvent(
             lead_id=lead.id, event_type="WHATSAPP_INBOUND_AFTER_REVOKE", actor="LEAD",
             channel="whatsapp",
             payload={"from": (sender or "")[:24], "message_id": message_id,
                      "text": text[:1000],
-                     "note": "consent stays revoked until the founder decides otherwise"},
+                     "note": "consent stays stopped/revoked until the founder decides otherwise"},
             occurred_at=now))
-        return {"recorded": False, "reason": "consent was revoked; a later message is for the founder"}
+        return {"recorded": False, "reason": "consent was revoked/opted out; a later message is for the founder"}
 
     digits = identity.digits_only(sender or "")[-10:]
     if not (len(digits) == 10 and digits[0] in "6789"):
@@ -309,6 +325,10 @@ _AFFIRMATIVE = re.compile(
 _INDIAN_MOBILE = re.compile(r"(?<!\d)(?:(?:\+91|0091|91)[\s-]?)?([6-9]\d{4}[\s-]?\d{5})(?!\d)")
 
 _REFUSING_INTENTS = {"DO_NOT_CONTACT", "NOT_INTERESTED", "NO_REQUIREMENT"}
+_WA_WORD = re.compile(r"\b(?:whats\s?app|watsapp|whatsap)\b", re.IGNORECASE)
+_ASK_IN_QUOTE = re.compile(r"if whats\s?app is (?:more )?convenient|reply with your whats\s?app number|"
+                           r"share your whats\s?app number|whats\s?app number (?:so|and) (?:we|i) can share",
+                           re.IGNORECASE)
 
 
 def new_text(body: str) -> str:
@@ -338,12 +358,16 @@ def capture_email_reply(lead, db, body: str, *, message_id: str = "",
                      WorkflowEvent.event_type == "WHATSAPP_CONSENT_REQUESTED",
                      WorkflowEvent.channel == "email")
              .order_by(WorkflowEvent.occurred_at.desc()).first())
-    if not asked:
-        return {"recorded": False, "reason": "no WhatsApp consent request"}
 
     text = new_text(body)
     if not text:
         return {"recorded": False, "reason": "no new text from the business"}
+    # 7 Dec 2026 (Hiten 2:43 PM IST "our email also asks for whatsapp consent"): a reply
+    # also counts when the quoted email is our WhatsApp ask (box-sent email, no server
+    # event) or the business itself writes about WhatsApp. Silence is never consent.
+    if not asked:
+        if not (_ASK_IN_QUOTE.search(body or "") or _WA_WORD.search(text)):
+            return {"recorded": False, "reason": "no WhatsApp consent request"}
 
     sender = ri.classify_sender(subject or "", text, headers or {})
     if sender.get("sender") != ri.HUMAN:

@@ -51,6 +51,14 @@ class ConsentTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self._patcher = patch("app.services.outbound_cohort.before_aisensy", return_value=None)
+        self._patcher.start()
+
+    def tearDown(self):
+        self._patcher.stop()
+
     def test_normalise_indian_10_digit(self):
         self.assertEqual(normalise_msisdn("9084958495"), "919084958495")
 

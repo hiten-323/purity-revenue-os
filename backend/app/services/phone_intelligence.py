@@ -27,20 +27,22 @@ from datetime import datetime, timedelta
 # a single kirana does not. These rank the QUEUE — they are not revenue
 # estimates and must never be presented as rupees.
 CATEGORY_WEIGHT = {
-    "distributor": 100, "wholesaler": 95, "institutional_buyer": 85,
-    "modern_trade": 80, "grocery_chain": 80, "supermarket": 70,
+    "distributor": 100, "wholesaler": 95, "gifting": 95, "corporate_gifting": 95, "hamper": 95,
+    "institutional_buyer": 85, "modern_trade": 80, "grocery_chain": 80, "supermarket": 70,
     "hotel": 65, "corporate_office": 60, "manufacturing": 55,
     "restaurant": 50, "facility_management": 50, "hospital": 45,
     "college": 40, "school": 40, "cafe": 40, "retail_kirana": 25,
-    "government": 30, "corporate_gifting": 55, "exporter": 70,
-    "private_label": 75, "office_pantry": 45,
+    "government": 30, "exporter": 70, "private_label": 75, "office_pantry": 45,
 }
 
 # What to actually ask, per category. A founder holding a phone needs the
 # question, not a category label.
 ASK = {
-    "distributor": "which coffee brands they distribute, territory, and margin expectations",
+    "distributor": "which coffee brands they distribute, territory, and margin expectations (switching / pure coffee angle)",
     "wholesaler": "current coffee lines, monthly volume, and payment terms",
+    "gifting": "festive and corporate hamper curation requirements, pack customization, and Gourmet Duo glass-jar volume",
+    "corporate_gifting": "festive hamper timelines, bulk sample evaluation, and Gourmet Duo inclusions",
+    "hamper": "festive and corporate hamper curation requirements, pack customization, and Gourmet Duo glass-jar volume",
     "supermarket": "who decides shelf listing, and current instant coffee brands",
     "modern_trade": "listing process, category buyer name, and margin structure",
     "hotel": "monthly coffee consumption for rooms vs banquets, and current supplier",

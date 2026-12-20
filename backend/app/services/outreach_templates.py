@@ -5,20 +5,20 @@ V1.1 rule: the UI never hardcodes email subjects, bodies, WhatsApp messages
 or AI call scripts. Everything is served from here via GET /templates/{segment}.
 
 Formal first-touch EMAILS still come from email_sender.generate_b2b_pitch_email
-(which runs the quality gate rules); this registry is the only source for
-WhatsApp messages, AI Hindi call scripts, and per-segment subject lines.
+(which runs the quality gate rules); this registry provides the WhatsApp
+messages, AI Hindi call scripts, and per-segment subject lines that were
+previously duplicated in FounderActionEngine.tsx and FounderGrowthHub.tsx.
 """
 
 from __future__ import annotations
 
 import os
 
-from app.services.b2b_terms import DOMESTIC_B2B_TERMS
-
 SIGNATURE = (
-    "\n\nWarm Regards,\nHiten Jain\nFounder | Pure Pantry Provisions\n"
-    "📞 +91 90849 58495 | WhatsApp: +91 98555 93323\n"
-    "p3online.in | connect@purepantryprovisions.com"
+    "\n\nWarm Regards,\nHiten Jain\nFounder, Purity Beans | Pure Pantry Provisions\n"
+    "WhatsApp: +91 98555 93323\n"
+    "Business phone: +91 90849 58495\n"
+    "Website: https://p3online.in | connect@purepantryprovisions.com"
 )
 
 
@@ -41,58 +41,58 @@ def _instagram_post() -> str:
 # ── Registry ─────────────────────────────────────────────────────────────────
 TEMPLATES: dict[str, dict] = {
     "distributor": {
-        "email_subject": "Distribution Partnership — Purity Beans Premium Coffee",
+        "email_subject": "Direct factory pricing on Purity Beans instant coffee",
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nMain Hiten Jain hun — Purity Beans ka Founder.\n"
             f"{c or 'aapke sheher'} mein distribution ke liye email bheja tha.\n\n"
-            f"• {DOMESTIC_B2B_TERMS}\n\nKya 15 min milenge?\n+91 90849 58495"
+            "• Distributor terms: 20% trade discount + 5% cash discount on MRP (25% total; cash discount within agreed payment period); bulk pricing separate on request\n• Standard wholesale MOQ: 12 jars, PAN-India supply\n\nKya 15 min milenge?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
         ),
         "ai_script": [
             {"label": "Opening",      "text": '"Namaste, kya main {name} ji se baat kar sakta hun?"'},
             {"label": "Introduction", "text": '"Ji, main Purity Beans coffee ki taraf se call kar raha hun — email aur WhatsApp bheja tha."'},
             {"label": "Hook",         "text": '"Hum {city} mein distributor partner dhundh rahe hain. 5 minutes hain?"'},
-            {"label": "Value Prop",   "text": f'"{DOMESTIC_B2B_TERMS}."'},
+            {"label": "Value Prop",   "text": '"20% trade discount + 5% cash discount on MRP (25% total) on MRP (within agreed payment period) + up to 2% target-based performance incentive. Standard wholesale MOQ 12 jars."'},
             {"label": "CTA",          "text": '"Kya is hafte ek choti meeting rakh sakte hain?"'},
         ],
     },
     "retail": {
         "email_subject": "Stock Purity Beans Coffee — Retailer Partnership",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — {DOMESTIC_B2B_TERMS}.\n\n"
-            "Rate card bhej sakta hun?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPurity Beans premium coffee — 20% trade discount + 5% cash discount on MRP (25% total; net 75% of MRP with both), shelf-ready.\n\n"
+            "Catalogue aur trade terms bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans coffee {city} mein stock karne ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS}."'},
-            {"label": "CTA",     "text": '"Kya is hafte rate card bhej sakta hun?"'},
+            {"label": "Hook",    "text": '"20% trade discount + 5% cash discount on MRP (25% total; net 75% of MRP with both) aur shelf-ready packaging — kya aap catalogue dekhna chahenge?"'},
+            {"label": "CTA",     "text": '"Kya is hafte catalogue share kar sakta hun?"'},
         ],
     },
     "horeca": {
         "email_subject": "Premium Coffee Supply | Purity Beans",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans coffee supply. {DOMESTIC_B2B_TERMS}.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans coffee supply. Commercial pricing order volume aur product selection ke according quoted hoti hai.\n\n"
             "10 min milenge?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",  "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",    "text": '"Purity Beans premium coffee supply ke baare mein call kar raha tha."'},
             {"label": "Qualify",  "text": '"Aap currently coffee kahan se lete hain aur monthly kitna use hota hai?"'},
-            {"label": "Value",    "text": f'"{DOMESTIC_B2B_TERMS}."'},
-            {"label": "CTA",      "text": '"Kya is hafte rate card dekh sakte hain?"'},
+            {"label": "Value",    "text": '"Commercial pricing aapke expected consumption, order volume aur product selection ke hisaab se quote hoti hai."'},
+            {"label": "CTA",      "text": '"Kya is hafte catalogue WhatsApp par share kar doon?"'},
         ],
     },
     "corporate": {
         "email_subject": "Upgrade Your Office Coffee | Purity Beans Pantry Program",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — {DOMESTIC_B2B_TERMS}. "
-            f"{c or 'aapke office'} ke liye.\n\nRate card ke baare mein baat karein?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPurity Beans office coffee pantry — custom commercial pricing, "
+            f"{c or 'aapke office'} ke liye.\n\nPilot ke baare mein baat karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} Admin/Procurement team se hain?"'},
             {"label": "Pitch",   "text": '"Purity Beans — office coffee pantry program ke baare mein call kar raha tha."'},
             {"label": "Qualify", "text": '"Aapke office mein kitne employees hain aur coffee kahan se aati hai?"'},
-            {"label": "Value",   "text": f'"{DOMESTIC_B2B_TERMS}."'},
+            {"label": "Value",   "text": '"Hum monthly replenishment dete hain — pricing aapke monthly consumption aur SKU selection ke according quote hoti hai."'},
             {"label": "CTA",     "text": '"Kya ek small pilot start kar sakte hain?"'},
         ],
     },
@@ -100,26 +100,26 @@ TEMPLATES: dict[str, dict] = {
         "email_subject": "Premium Coffee Gift Hampers | Purity Beans",
         "whatsapp": lambda n, c: (
             f"{_wa_greet(n)}\n\nCorporate gifting ke liye premium coffee hampers. "
-            f"{DOMESTIC_B2B_TERMS}. Custom branding.\n\nCatalogue share karun?\n+91 90849 58495"
+            "Rs.499 se shuru, custom branding.\n\nCatalogue share karun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} HR/Admin department se hain?"'},
             {"label": "Pitch",   "text": '"Purity Beans se hun — corporate gifting ke liye premium coffee hampers offer kar raha tha."'},
-            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS}. Custom branding available hai."'},
+            {"label": "Hook",    "text": '"Rs.499 se shuru, custom branding aur bulk discount available hai."'},
             {"label": "CTA",     "text": '"Kya catalogue share kar sakta hun?"'},
         ],
     },
     "private_label": {
         "email_subject": "Private Label Coffee | Pure Pantry Provisions",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPrivate label coffee — custom packaging, {DOMESTIC_B2B_TERMS}. "
-            "Pilot 2 weeks mein.\n\nBaat karein?\n+91 90849 58495"
+            f"{_wa_greet(n)}\n\nPrivate label coffee — custom packaging, MOQ 100 kg, "
+            "pilot 2 weeks mein.\n\nBaat karein?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening",    "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",      "text": '"Private label coffee ke baare mein email kiya tha."'},
             {"label": "Qualify",    "text": '"Aapka brand kis segment mein hai aur monthly volume kya hoga?"'},
-            {"label": "Value Prop", "text": f'"{DOMESTIC_B2B_TERMS}. Custom packaging, FSSAI compliant."'},
+            {"label": "Value Prop", "text": '"MOQ 100 kg se, custom packaging, FSSAI compliant — pilot 2 weeks mein."'},
             {"label": "CTA",        "text": '"Kya ek NDA sign karke pilot discuss kar sakte hain?"'},
         ],
     },
@@ -131,19 +131,71 @@ TEMPLATES: dict[str, dict] = {
     "wholesale": {
         "email_subject": "Wholesale Coffee Supply — Purity Beans",
         "whatsapp": lambda n, c: (
-            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — {DOMESTIC_B2B_TERMS}.\n\n"
+            f"{_wa_greet(n)}\n\nPurity Beans wholesale coffee — 20% trade + 5% cash discount on MRP (25% total; cash discount within agreed payment period); bulk pricing separate on request. MOQ 12 jars.\n\n"
             "Rate list bhej sakta hun?\n+91 90849 58495"
         ),
         "ai_script": [
             {"label": "Opening", "text": '"Namaste, {name} ji se baat ho sakti hai?"'},
             {"label": "Pitch",   "text": '"Purity Beans wholesale supply ke baare mein call kar raha tha."'},
-            {"label": "Hook",    "text": f'"{DOMESTIC_B2B_TERMS} — rate list bhejun?"'},
+            {"label": "Hook",    "text": '"20% trade + 5% cash discount on MRP (25% total) — rate list bhejun?"'},
             {"label": "CTA",     "text": '"Kya is hafte baat kar sakte hain?"'},
+        ],
+    },
+    "coffee_ingredient_manufacturers": {
+        "email_subject": "Pure Coffee Ingredients (Zero Chicory) for Commercial Production | Purity Beans",
+        "whatsapp": lambda n, c: (
+            f"{_wa_greet(n)}\n\nPurity Beans commercial coffee ingredients — pure coffee, Zero Chicory, "
+            "ultra-fast solubility for baking, beverages, confectionery and cosmetics.\n\n"
+            "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
+            "Bulk specs aur trade terms share karein?\n+91 90849 58495"
+        ),
+        "ai_script": [
+            {"label": "Opening", "text": '"Namaste, kya meri baat {name} ji se ho sakti hai — product formulation / procurement team se?"'},
+            {"label": "Pitch",   "text": '"Main Purity Beans se Hiten bol raha hun. Hum commercial food, beverage aur bakery brands ko pure soluble coffee supply karte hain."'},
+            {"label": "Hook",    "text": '"Market mein chicory adulteration se taste aur fermentation kharab hoti hai. Hamara pure agglomerated coffee zero chicory ke saath perfect aroma deta hai."'},
+            {"label": "Value",   "text": '"Instant 30s cold/hot liquid dissolution aur uniform batch consistency — direct factory B2B rates par."'},
+            {"label": "CTA",     "text": '"Kya aapki R&D ya production team ke liye commercial catalogue aur specs share karein?"'},
+        ],
+    },
+    "retail_chains": {
+        "email_subject": "Stock Purity Beans Pure Coffee Jars — Retail Chain & Supermarket Partnership",
+        "whatsapp": lambda n, c: (
+            f"{_wa_greet(n)}\n\nPurity Beans glass jars (Purica, Purista, Bold — pure coffee, no chicory) — 20% trade discount + 5% cash discount on MRP (25% total; net 75% of MRP with both).\n\n"
+            "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
+            "Variety Box starter pack aur trade terms discuss karein?\nCall +91 90849 58495 | WhatsApp +91 98555 93323"
+        ),
+        "ai_script": [
+            {"label": "Opening", "text": '"Namaste, {name} ji se Category Management / Purchase team se baat ho sakti hai?"'},
+            {"label": "Pitch",   "text": '"Purity Beans premium coffee glass jars aapke retail stores mein stock karne ke silsile mein call kiya hai."'},
+            {"label": "Hook",    "text": '"Food-grade glass packaging, 20% trade discount + 5% cash discount on MRP (25% total; net 75% of MRP with both), aur pure coffee range (Purica, Purista, Bold)."'},
+            {"label": "CTA",     "text": '"Kya is hafte 12-jar MOQ wholesale terms discuss karein?"'},
+        ],
+    },
+    "hospitality_institutional": {
+        "email_subject": "Premium Commercial Coffee Supply | Purity Beans HoReCa",
+        "whatsapp": lambda n, c: (
+            f"{_wa_greet(n)}\n\nPurity Beans pure coffee supply — pure coffee starts at approx ₹3 a cup, direct factory rates par.\n\n"
+            "Catalogue: https://cdn.shopify.com/s/files/1/0712/6315/8459/files/Purity_Beans_Catalogue_2026-10.pdf\n"
+            "Wholesale trade terms discuss karein?\n+91 90849 58495"
+        ),
+        "ai_script": [
+            {"label": "Opening",  "text": '"Namaste, kya meri baat {name} ji F&B Manager ya Purchase Head se ho sakti hai?"'},
+            {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
+            {"label": "Pitch",    "text": '"Purity Beans pure commercial coffee supply ke baare mein call kiya hai."'},
+            {"label": "CTA",      "text": '"Kya aap Variety Box starter pack (Rs 877) se shuru karna chahenge?"'},
         ],
     },
 }
 
 SEGMENT_ALIASES = {
+    "distributor_wholesaler": "distributor",
+    "corporates": "corporate",
+    "gifting_companies": "gifting",
+    "bakery": "coffee_ingredient_manufacturers",
+    "brewery": "coffee_ingredient_manufacturers",
+    "confectionery": "coffee_ingredient_manufacturers",
+    "ingredient": "coffee_ingredient_manufacturers",
+    "horeca": "hospitality_institutional",
     "grocery": "retail",
     "modern_trade": "retail",
     "retail_chain": "retail",
@@ -166,11 +218,18 @@ SEGMENT_ALIASES = {
 }
 
 
-def resolve_segment(value: str | None) -> str:
+def resolve_segment(value: str | None, company: str | None = None, description: str | None = None) -> str:
+    if value and str(value).strip().lower() in TEMPLATES:
+        return str(value).strip().lower()
+    try:
+        from app.services.category_classifier import classify_macro_outreach_segment
+        macro_key, _ = classify_macro_outreach_segment(division=value, company=company, description=description)
+        if macro_key in TEMPLATES:
+            return macro_key
+    except Exception:
+        pass
     v = (value or "corporate").strip().lower()
-    if v in TEMPLATES:
-        return v
-    return SEGMENT_ALIASES.get(v, "corporate")
+    return SEGMENT_ALIASES.get(v, "retail_chains")
 
 
 CHANNELS = ["email", "whatsapp", "ai_call", "linkedin", "facebook", "instagram"]
@@ -185,14 +244,15 @@ CHANNEL_LABELS = {
 }
 
 _SEGMENT_VALUEPROP = {
-    "distributor":   DOMESTIC_B2B_TERMS,
-    "retail":        DOMESTIC_B2B_TERMS,
-    "wholesale":     DOMESTIC_B2B_TERMS,
-    "horeca":        DOMESTIC_B2B_TERMS,
-    "corporate":     DOMESTIC_B2B_TERMS,
-    "gifting":       DOMESTIC_B2B_TERMS + ", with gift-ready packaging",
-    "private_label": DOMESTIC_B2B_TERMS + ", with custom packaging, FSSAI compliant",
-    "government":    "FSSAI-licensed, GST-registered institutional coffee supply. " + DOMESTIC_B2B_TERMS,
+    "distributor":   "20% trade discount on MRP + 5% cash discount on MRP (25% total on MRP for branded jars; bulk pricing separate on request) (only if payment is received within the agreed payment period) + up to 2% target-based performance incentive (Purica, Purista, Bold are pure coffee; MOQ 12 jars)",
+    "retail":        "shelf-ready instant coffee jars with 20% retailer margin (purchase price is 80% of MRP)",
+    "wholesale":     "20% trade discount on MRP + 5% cash discount on MRP (25% total on MRP for branded jars; bulk pricing separate on request) (only if payment is received within the agreed payment period) + up to 2% target-based performance incentive; standard wholesale MOQ 12 jars",
+    "horeca":        "commercial pricing quoted according to expected consumption, order volume and product selection",
+    "corporate":     "an office coffee pantry program quoted according to expected consumption, order volume and product selection",
+    "gifting":       "custom corporate coffee gift hampers from Rs 499",
+    "private_label": "private-label coffee manufacturing, MOQ 100 kg, FSSAI compliant",
+    "manufacturer":  "consistent industrial pure coffee supply for bakeries and confectionery",
+    "government":    "FSSAI-licensed institutional pure coffee supply with official B2B trade invoicing",
 }
 
 
@@ -213,9 +273,9 @@ def linkedin_message(segment: str, name: str = "", city: str = "") -> str:
 def facebook_message(segment: str, name: str = "", city: str = "") -> str:
     greeting = f"Hi {name}," if name else "Hi there,"
     return (
-        f"{greeting} greetings from Purity Beans, FSSAI licensed. "
-        f"We offer {_valueprop(segment)}. Could I send you our catalogue and "
-        f"the rate card? — Hiten, +91 90849 58495"
+        f"{greeting} greetings from Purity Beans — pure instant coffee (Purica, Purista, Bold, Prima — no chicory), "
+        f"FSSAI licensed. We offer {_valueprop(segment)}. Could I send you our catalogue and "
+        f"our Variety Box starter pack (Rs 877)? — Hiten, +91 90849 58495"
     )
 
 
@@ -230,7 +290,7 @@ def instagram_message(segment: str, name: str = "", city: str = "") -> str:
         f"{greeting} Hiten here from Purity Beans (Pure Pantry Provisions). "
         f"We offer {_valueprop(segment)}. "
         f"Here's a recent post if useful: {post} "
-        f"Happy to share the catalogue and rate card — +91 90849 58495"
+        f"Happy to share our catalogue — +91 90849 58495"   # 15 Nov: no sample offer
     )
 
 
@@ -283,6 +343,11 @@ def channel_default_text(segment: str, channel: str) -> str:
 
 
 def whatsapp_for_lead(lead) -> str:
-    key = resolve_segment(lead.division or lead.segment)
+    key = resolve_segment(
+        getattr(lead, "division", None) or getattr(lead, "segment", None),
+        company=getattr(lead, "company", None),
+        description=getattr(lead, "description", None)
+    )
     name = (lead.contact_name or "").split()[0] if lead.contact_name else ""
     return TEMPLATES[key]["whatsapp"](name, lead.city or "")
+

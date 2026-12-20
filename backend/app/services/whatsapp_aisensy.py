@@ -173,7 +173,8 @@ def extract_message_id(response_text: str, headers: Any = None) -> str:
 
 def send_template(phone: str, template: str, *, params: list[str] | None = None,
                   language: str = "en", timeout: float = 20.0,
-                  user_name: str = "", client: Any = None) -> SendResult:
+                  user_name: str = "", client: Any = None,
+                  lead=None, db=None) -> SendResult:
     """Send through ONE Live API campaign. The only way out of this system.
 
     Consent is not checked here and must not be: whatsapp_sender.consent_check
@@ -193,6 +194,11 @@ def send_template(phone: str, template: str, *, params: list[str] | None = None,
     ok, detail = config_status()
     if not ok:
         return SendResult(status="not_configured", reason=detail)
+
+    from app.services.outbound_cohort import before_aisensy
+    refused = before_aisensy(lead, db)
+    if refused:
+        return SendResult(status="blocked", reason=refused)
 
     number = normalise_msisdn(phone)
     if len(number) < 11:
