@@ -29,6 +29,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import inspect, text
+import logging as _logging
+log = _logging.getLogger(__name__)
 
 from app.services.call_intelligence.taxonomy import (
     ENGINE_TERMINATIONS, SIDECAR_DISPOSITIONS, result_outcome_for,
@@ -251,10 +253,99 @@ def _apply(db, decisions, *, now: datetime) -> int:
     return n
 
 
+def close_orphan_call_history_rows(db, *, dry_run: bool = True,
+                                   now: datetime | None = None,
+                                   orphan_minutes: int = 240) -> int:
+    """Close stale CALLING history rows when the authoritative lead is no longer CALLING.
+
+    This is distinct from stuck-lead reconciliation: the lead may already have a
+    terminal call_status while an old CallHistory row was never closed. Never
+    changes the lead, outreach stage, or call outcome.
+    """
+    now = now or datetime.utcnow()
+    conn = db.connection() if hasattr(db, "query") else db
+    if not inspect(conn).has_table("call_history") or not inspect(conn).has_table("b2b_leads"):
+        return 0
+    cutoff = now - timedelta(minutes=max(5, int(orphan_minutes)))
+    has_results = inspect(conn).has_table("call_results")
+    result_guard = (
+        "AND NOT EXISTS (SELECT 1 FROM call_results r "
+        "WHERE r.lead_id = h.lead_id AND r.status = 'OPEN' "
+        "AND r.started_at >= h.call_date)"
+        if has_results else ""
+    )
+    rows = conn.execute(text(
+        "SELECT h.id FROM call_history h "
+        "LEFT JOIN b2b_leads l ON l.id = h.lead_id "
+        "WHERE h.call_status = 'CALLING' AND h.call_date < :cutoff "
+        "AND COALESCE(l.call_status, '') <> 'CALLING' " + result_guard
+    ), {"cutoff": cutoff}).all()
+    ids = [int(r[0]) for r in rows]
+    if dry_run or not ids:
+        return len(ids)
+    conn.execute(text(
+        "UPDATE call_history SET call_status='RECONCILED' "
+        "WHERE id IN (" + ",".join(str(i) for i in ids) + ") "
+        "AND call_status='CALLING'"
+    ))
+    if hasattr(db, "commit"):
+        db.commit()
+    else:
+        conn.commit()
+    return len(ids)
+
+
 def run_from_worker(db) -> dict[str, Any]:
     m = mode()
     if m == "off":
         return {"mode": "off"}
     res = reconcile_stuck_calls(db, dry_run=(m != "write"), sample_size=3)
     res.pop("samples", None)
+    try:
+        res["orphan_open_rows"] = close_orphan_open_rows(db, dry_run=(m != "write"))
+    except Exception as exc:  # noqa: BLE001
+        res["orphan_open_rows"] = f"error: {exc.__class__.__name__}"
+    try:
+        res["orphan_call_history_rows"] = close_orphan_call_history_rows(
+            db, dry_run=(m != "write"), orphan_minutes=stale_minutes())
+    except Exception as exc:  # noqa: BLE001
+        res["orphan_call_history_rows"] = f"error: {exc.__class__.__name__}"
     return res
+
+
+def close_orphan_open_rows(db, *, dry_run: bool = True, now: datetime | None = None,
+                           orphan_minutes: int = 30, max_open_hours: int = 24) -> int:
+    """15 Oct: OPEN call_results rows the lead-based sweep can never see.
+    reconcile_stuck_calls only looks at leads still call_status=CALLING, so a
+    row stays OPEN forever when the lead moved on (e.g. a later redial
+    finished) - lead 2228 / row 1608. Close an OPEN row as UNKNOWN_NO_RESULT
+    when (a) its lead is no longer CALLING and the row is > orphan_minutes
+    old, or (b) it is > max_open_hours old regardless. Leads still CALLING
+    and younger than that stay with reconcile_stuck_calls."""
+    now = now or datetime.utcnow()
+    conn = db.connection() if hasattr(db, "query") else db
+    if not inspect(conn).has_table("call_results"):
+        return 0
+    rows = conn.execute(text(
+        "SELECT r.id, r.started_at, l.call_status FROM call_results r "
+        "LEFT JOIN b2b_leads l ON l.id = r.lead_id WHERE r.status = 'OPEN'")).mappings().all()
+    ids = []
+    for r in rows:
+        st = _as_dt(r["started_at"])
+        age_min = (now - st).total_seconds() / 60 if st else 10 ** 6
+        if ((r["call_status"] or "") != "CALLING" and age_min > orphan_minutes) or age_min > max_open_hours * 60:
+            ids.append(r["id"])
+    if dry_run or not ids:
+        return len(ids)
+    from app.database.database import run_with_retry
+
+    def _apply():
+        for i in ids:
+            conn.execute(text(
+                "UPDATE call_results SET status='FINAL', outcome='UNKNOWN', "
+                "termination_reason='UNKNOWN_NO_RESULT', confidence='LOW_CONFIDENCE', "
+                "source='reconciler', updated_at=:now WHERE id=:id AND status='OPEN'"),
+                {"id": i, "now": now})
+    run_with_retry(db, _apply)
+    log.info("reconciler closed %d orphan OPEN call_results rows: %s", len(ids), ids)
+    return len(ids)

@@ -209,3 +209,18 @@ def apply_correction(
     db.add(row)
     db.flush()
     return row
+
+
+def run_daily_learning(conn, day, box=None, window_days: int = 14, out_dir=None, write: bool = False) -> dict:
+    """1 Dec 2026 (Hiten t368u): Daily Sales Learning Loop entry point.
+
+    Builds the guarded next-day adaptation from real rows (sqlite3 connection,
+    read-only) - see outreach_intelligence/daily_learning.py. Advisory/ordering
+    only; never touches kill switches, eligibility, DND, caps or gates.
+    CLI: scripts/run_daily_learning_loop.py
+    """
+    from app.services.outreach_intelligence import daily_learning as _dl
+    ad = _dl.build_adaptation(conn, day, box=box, window_days=window_days)
+    if write and out_dir:
+        _dl.write_outputs(ad, out_dir)
+    return ad

@@ -163,19 +163,26 @@ def test_rang_failures_still_count(monkeypatch, db):
 def test_cycle_cap_defaults(monkeypatch):
     monkeypatch.delenv("AI_CALL_CYCLE_MAX_DIALS", raising=False)
     monkeypatch.delenv("AI_CALL_MAX_INFLIGHT", raising=False)
-    assert VOL.cycle_max_dials() == 5
-    assert VOL.max_inflight() == 2
+    # 1 Dec 2026: the shipped ceiling in config/outbound_limits.json is 6 dials/cycle (FIXES_20261127_VRINI.md item 6,
+    # docs/outreach_workflow.md); live .env lowers it to 1. Env may only lower, never raise.
+    assert VOL.cycle_max_dials() == 6
+    assert VOL.max_inflight() == 1
     monkeypatch.setenv("AI_CALL_CYCLE_MAX_DIALS", "3")
     monkeypatch.setenv("AI_CALL_MAX_INFLIGHT", "junk")
-    assert VOL.cycle_max_dials() == 3 and VOL.max_inflight() == 2
+    assert VOL.cycle_max_dials() == 3 and VOL.max_inflight() == 1
+    monkeypatch.setenv("AI_CALL_CYCLE_MAX_DIALS", "9")
+    assert VOL.cycle_max_dials() == 6
+    monkeypatch.setenv("AI_CALL_CYCLE_MAX_DIALS", "1")
+    assert VOL.cycle_max_dials() == 1
 
 
 def test_dial_budget_respects_inflight(monkeypatch, db):
-    monkeypatch.setenv("AI_CALL_CYCLE_MAX_DIALS", "5")
+    monkeypatch.setenv("AI_CALL_CYCLE_MAX_DIALS", "1")  # 1 Dec 2026: live .env value; json ceiling is 6
     monkeypatch.setenv("AI_CALL_MAX_INFLIGHT", "2")
-    assert VOL.dial_budget(db) == 2
+    assert VOL.cycle_max_dials() == 1 and VOL.max_inflight() == 1
+    assert VOL.dial_budget(db) == 1
     _dialled(db, _lead(db, phone="9876500001"))
-    assert VOL.inflight_count(db) == 1 and VOL.dial_budget(db) == 1
+    assert VOL.inflight_count(db) == 1 and VOL.dial_budget(db) == 0
     _dialled(db, _lead(db, phone="9876500002"))
     assert VOL.dial_budget(db) == 0
     # a CALLING row older than the in-flight window is the reconciler's, not a live call

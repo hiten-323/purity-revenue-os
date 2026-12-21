@@ -170,13 +170,21 @@ def test_linkedin_is_refused_with_a_reason_not_a_silence(db, registry):
     assert "user agreement" in v["reason"]
 
 
-def test_whatsapp_is_isolated_unless_aisensy_is_on(db, registry, monkeypatch):
-    """WhatsApp stays off. Isolation is the default, not a missing opt-in."""
-    monkeypatch.delenv("AISENSY_ENABLED", raising=False)
+@pytest.mark.parametrize("flags", [
+    dict(enabled="0"), dict(flow_live="0"), dict(key=""), dict(provider="aisensy"),
+], ids=["wa-disabled", "flow-not-live", "no-key", "provider-not-klaviyo"])
+def test_whatsapp_is_isolated_unless_klaviyo_is_on(db, registry, monkeypatch, flags):
+    """WhatsApp stays off unless every Klaviyo switch is on. Isolation is the
+    default, not a missing opt-in: a consented lead is still refused."""
+    from wa_klaviyo_harness import klaviyo_flags
+    klaviyo_flags(monkeypatch, **flags)
     lead = _lead(db, whatsapp_number="9876543210", consent_status="EXPLICIT")
     v = o.eligibility(lead, db)[o.WHATSAPP]
     assert v["eligible"] is False
-    assert "AISENSY_ENABLED" in v["reason"]
+    assert "not configured" in v["reason"]
+
+    klaviyo_flags(monkeypatch)                         # all switches on
+    assert o.eligibility(lead, db)[o.WHATSAPP]["eligible"] is True
 
 
 def test_whatsapp_needs_a_number_and_an_opt_in(db, registry, monkeypatch):
@@ -191,7 +199,8 @@ def test_whatsapp_needs_a_number_and_an_opt_in(db, registry, monkeypatch):
     So NULL is permissive and False is not — the distinction this codebase
     stated from the start and now depends on.
     """
-    monkeypatch.setenv("AISENSY_ENABLED", "1")
+    from wa_klaviyo_harness import klaviyo_flags
+    klaviyo_flags(monkeypatch)                         # Klaviyo transport on (dummy key, no network)
     lead = _lead(db, whatsapp_number="9876543210")
     v = o.eligibility(lead, db)[o.WHATSAPP]
     assert v["eligible"] is False, "no opt-in"
@@ -220,7 +229,7 @@ def test_phone_requires_the_dnd_scrub(db, monkeypatch):
     monkeypatch.delenv("DND_SUPPRESSION_FILE", raising=False)
     pref._cache_key = None
 
-    lead = _lead(db, phone="9876543210")
+    lead = _lead(db, phone="9814012345")
     v = o.eligibility(lead, db)[o.PHONE]
     assert v["eligible"] is False
     assert "preference registry" in v["reason"]
@@ -239,7 +248,7 @@ def test_unreachable_lead_reports_every_blocker(db, monkeypatch):
 # ---------------------------------------------------------- planning --
 
 def test_it_proposes_the_first_eligible_channel(db, registry, voice_ready):
-    lead = _lead(db, phone="9876543210",
+    lead = _lead(db, phone="9814012345",
                  stage_entered_date=datetime.utcnow() - timedelta(days=30))
     result = o.next_touch(lead, db)
     assert result["action"] == "PROPOSE"
@@ -250,7 +259,7 @@ def test_it_proposes_the_first_eligible_channel(db, registry, voice_ready):
 def test_day0_phone_is_not_held_for_a_calendar_gap(db, registry, voice_ready):
     """Phone used to sit on day 4. A same-day eligible call must go out with
     email, not wait for a sequence slot that no longer exists."""
-    lead = _lead(db, phone="9876543210", stage_entered_date=datetime.utcnow())
+    lead = _lead(db, phone="9814012345", stage_entered_date=datetime.utcnow())
     result = o.plan_channels(lead, db)
     assert result["action"] == "PROPOSE"
     assert result["kind"] == "CALL"
@@ -259,13 +268,13 @@ def test_day0_phone_is_not_held_for_a_calendar_gap(db, registry, voice_ready):
 
 def test_an_ineligible_channel_is_skipped_not_stalled(db, registry, voice_ready):
     """Day 0 email with no address must not stall the phone call."""
-    lead = _lead(db, phone="9876543210",
+    lead = _lead(db, phone="9814012345",
                  stage_entered_date=datetime.utcnow() - timedelta(days=30))
     assert o.next_touch(lead, db)["channel"] == o.PHONE
 
 
 def test_a_used_channel_is_not_repeated(db, registry, voice_ready):
-    lead = _lead(db, phone="9876543210",
+    lead = _lead(db, phone="9814012345",
                  stage_entered_date=datetime.utcnow() - timedelta(days=30))
     lead.ai_call_count = 1
     db.commit()
@@ -281,7 +290,7 @@ def test_each_touch_carries_a_distinct_angle():
 
 
 def test_report_counts_rows_not_estimates(db, registry):
-    _lead(db, company="A", phone="9876543210")
+    _lead(db, company="A", phone="9814012345")
     _lead(db, company="B")
     r = o.reachability_report(db)
     assert r["leads"] == 2
@@ -302,7 +311,7 @@ def test_phone_needs_a_provider_not_just_permission(db, registry, monkeypatch):
     from app.services import voice_router
 
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
-    lead = _lead(db, phone="9876543210")
+    lead = _lead(db, phone="9814012345")
 
     monkeypatch.setattr(voice_router, "config_status",
                         lambda: (False, "nuraveda: NURAVEDA_ENABLED is not set to 1"))
@@ -327,7 +336,7 @@ def test_email_draft_only_does_not_suppress_an_eligible_call(db, registry, voice
     from app.services.trust_promoter import DISCOVERED
     from app.services.decision_engine import evaluate_next_action
 
-    lead = _lead(db, phone="9876543210", email="info@untrusted.example",
+    lead = _lead(db, phone="9814012345", email="info@untrusted.example",
                  email_trust=DISCOVERED, email_confidence=20,
                  estimated_value=0,
                  stage_entered_date=datetime.utcnow())
@@ -345,7 +354,7 @@ def test_email_draft_only_does_not_suppress_an_eligible_call(db, registry, voice
 def test_eligible_email_and_phone_are_both_proposed(db, registry, voice_ready):
     from app.services.trust_promoter import VERIFIED
 
-    lead = _lead(db, phone="9876543210", email="owner@cafe.example",
+    lead = _lead(db, phone="9814012345", email="owner@cafe.example",
                  email_trust=VERIFIED, email_confidence=80,
                  stage_entered_date=datetime.utcnow())
     plan = o.plan_channels(lead, db)
@@ -360,7 +369,7 @@ def test_calling_flag_off_blocks_phone_even_when_permitted(db, registry, monkeyp
     monkeypatch.setenv("AI_CALLING_ENABLED", "0")
     monkeypatch.setattr(voice_router, "config_status",
                         lambda: (True, "nuraveda ready"))
-    lead = _lead(db, phone="9876543210")
+    lead = _lead(db, phone="9814012345")
     v = o.eligibility(lead, db)[o.PHONE]
     assert v["eligible"] is False
     assert "AI_CALLING_ENABLED" in v["reason"]
@@ -376,7 +385,7 @@ def test_an_unavailable_voice_router_is_a_refusal(db, registry, monkeypatch):
 
     monkeypatch.setenv("AI_CALLING_ENABLED", "1")
     monkeypatch.setattr(voice_router, "config_status", _boom)
-    v = o.eligibility(_lead(db, phone="9876543210"), db)[o.PHONE]
+    v = o.eligibility(_lead(db, phone="9814012345"), db)[o.PHONE]
     assert v["eligible"] is False
     assert "unavailable" in v["reason"]
     assert "RuntimeError" in v["reason"], "name what broke, so it is actionable"

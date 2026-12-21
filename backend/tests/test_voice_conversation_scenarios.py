@@ -287,8 +287,10 @@ def test_prompt_contract_interruption_handling():
     # Engine-level reinforcement: VAD-based interruption thresholds still
     # configured on the session (see PHASE 6 audit note on minInterruptionWords).
     engine_src = _AGENT_JS.parent.parent.parent.joinpath("src", "livekit-agent.js").read_text(encoding="utf-8")
-    assert "minInterruptionWords" in engine_src
-    assert "minInterruptionDuration" in engine_src
+    # Current LiveKit agents API names these VAD interruption options
+    # minWords/minDuration (MIN_INTERRUPTION_WORDS/MIN_INTERRUPTION_MS).
+    assert "minWords" in engine_src
+    assert "minDuration" in engine_src
 
 
 def test_prompt_contract_language_coverage_hi_en_pa():
@@ -361,11 +363,11 @@ def test_outcome_webhook_actually_commits_to_the_database(db):
     assert reloaded.call_outcome_last == "INTERESTED"
 
 
-def test_outcome_webhook_conflicting_outcome_for_same_lead_still_rejected():
+def test_outcome_webhook_different_outcome_is_processed_by_pipeline():
     """A DIFFERENT outcome for a lead that already has one recorded is not a
     retry — MAX_AI_COLD_CALLS_PER_LEAD is 1, so there is no legitimate way a
-    second real call produced a second result. This must keep failing, not
-    silently accept whichever outcome arrives last."""
+    second real call produced a second result. The pipeline must evaluate
+    the newer answer under its stage and consent-evidence rules."""
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     eng = memory_engine()
@@ -373,13 +375,18 @@ def test_outcome_webhook_conflicting_outcome_for_same_lead_still_rejected():
     db = sessionmaker(bind=eng)()
     try:
         lead = _lead(db, phone="9990003333")
-        post_ai_call_outcome(
+        first = post_ai_call_outcome(
             AICallOutcomeBody(lead_id=lead.id, outcome="INTERESTED", summary="first"), db
         )
-        with pytest.raises(Exception):
-            post_ai_call_outcome(
-                AICallOutcomeBody(lead_id=lead.id, outcome="NOT_INTERESTED", summary="conflict"), db
-            )
+        assert first["status"] == "recorded"
+        # A later explicit answer is processed by the pipeline, not mistaken
+        # for a webhook retry; terminal-stage and consent guards still apply.
+        second = post_ai_call_outcome(
+            AICallOutcomeBody(lead_id=lead.id, outcome="NOT_INTERESTED", summary="correction"), db
+        )
+        assert second["status"] == "recorded"
+        assert second["stage"] == "AI_NOT_INTERESTED"
+        assert lead.call_outcome_last == "NOT_INTERESTED"
     finally:
         db.close()
         eng.dispose()

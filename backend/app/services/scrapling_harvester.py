@@ -187,6 +187,8 @@ def harvest(db, limit: int = 20, only_missing: bool = True) -> dict[str, Any]:
             # WEBSITE is first-party under AUTHORITATIVE_PHONE_SOURCES, so a
             # number the business publishes on its own site may set this.
             lead.phone_verified = True
+            lead.phone_verified_at = datetime.utcnow()
+            lead.phone_trust = "VERIFIED"
             lead.contact_searched_at = datetime.utcnow()
 
             # WhatsApp cannot reach an STD landline. Assigning one queues sends

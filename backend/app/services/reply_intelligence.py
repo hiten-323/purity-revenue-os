@@ -158,12 +158,12 @@ INTENTS = {
     # Deliberately NOT matched: "we are on whatsapp", "our whatsapp is 98...",
     # "whatsapp group", a signature block containing a WhatsApp number. Those
     # state that the channel exists, which is never permission to use it.
-    "WHATSAPP_OPT_IN":   (r"(?:\b(?:yes|yeah|sure|ok|okay|please|kindly|pls|do)\b[^.!?\n]{0,20}"
+    "WHATSAPP_OPT_IN":   (r"(?:\b(?:yes|yeah|sure|ok|okay|please|kindly|pls|do)\b[^.!?\n]{0,60}"
                           r"\bwhats\s?app\b"
-                          r"|\bwhats\s?app\b[^.!?\n]{0,20}\b(?:is\s+)?(?:fine|ok|okay|good|better|"
+                          r"|\bwhats\s?app\b[^.!?\n]{0,60}\b(?:is\s+)?(?:fine|ok|okay|good|better|"
                           r"works|preferred|please|yes)\b"
                           r"|\b(?:send|share|forward|ping|message|msg|share it|send it)\b"
-                          r"[^.!?\n]{0,25}\bwhats\s?app\b)", "positive"),
+                          r"[^.!?\n]{0,60}\bwhats\s?app\b)", "positive"),
 }
 
 # Which intents pause cold outreach. Machine kinds are deliberately absent —
@@ -377,6 +377,8 @@ def process(lead, db, subject: str, body: str, headers: dict | None = None,
         from app.services import whatsapp_consent
 
         try:
+            if facts.get("phones"):
+                lead.whatsapp_number = facts["phones"][0]
             whatsapp_consent.record(
                 lead, db,
                 source="EMAIL_REPLY_WHATSAPP_REQUEST",

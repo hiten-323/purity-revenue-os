@@ -46,6 +46,7 @@ _HOSPITAL_NAME = re.compile(r"\b(hospitals?|clinics?|nursing\s*homes?|medical)\b
 _CANTEEN_NAME = re.compile(
     r"\b(canteen|mess|pantry|cafeteria|hostel|campus)\b", re.I
 )
+_GIFT_NAME = re.compile(r"\b(gifts?|gifting|hampers?|festive|packaging|curator)\b", re.I)
 
 # Overpass union fragments per entity (nwr = node+way+relation)
 _ENTITY_QL: dict[str, list[str]] = {
@@ -75,6 +76,10 @@ _ENTITY_QL: dict[str, list[str]] = {
         'nwr["office"]',
         'nwr["name"~"(?i)canteen|mess|pantry|cafeteria"]',
     ],
+    "gifting": [
+        'nwr["shop"="gift"]',
+        'nwr["name"~"(?i)gift|hamper|gifting"]',
+    ],
 }
 
 _QUERY_TO_ENTITY: list[tuple[re.Pattern, str]] = [
@@ -82,13 +87,14 @@ _QUERY_TO_ENTITY: list[tuple[re.Pattern, str]] = [
     (re.compile(r"restaurant|dhaba|cater|fast\s*food", re.I), "restaurant"),
     (re.compile(r"hotel|lodging|resort|inn|guest", re.I), "hotel"),
     (re.compile(r"hospital|clinic|nursing", re.I), "hospital"),
+    (re.compile(r"gift|hamper|gifting|festive", re.I), "gifting"),
     (re.compile(
         r"canteen|mess|pantry|school|college|university|hostel|office|corporate|factory|institutional",
         re.I,
     ), "canteen_org"),
 ]
 
-ENTITIES = ("cafe", "restaurant", "hotel", "hospital", "canteen_org")
+ENTITIES = ("cafe", "restaurant", "hotel", "hospital", "canteen_org", "gifting")
 
 
 def entity_for_query(query: str) -> str:
@@ -120,6 +126,8 @@ def classify_osm_entity(name: str, tags: dict | None, searched: str = "") -> str
         return "hospital"
     if amenity in ("school", "college", "university", "canteen", "food_court") or office or _CANTEEN_NAME.search(n):
         return "canteen_org"
+    if shop in ("gift", "present") or _GIFT_NAME.search(n):
+        return "gifting"
 
     # No evidence -> unknown. NEVER `return searched`.
     #
@@ -164,6 +172,8 @@ def _keep_for_entity(entity: str, name: str, tags: dict) -> bool:
         return got == "hospital"
     if entity == "canteen_org":
         return got == "canteen_org"
+    if entity == "gifting":
+        return got == "gifting"
     return True
 
 
@@ -381,6 +391,7 @@ def _photon(entity: str, lat: float, lon: float, city: str, max_results: int) ->
         "hotel": "hotel",
         "hospital": "hospital",
         "canteen_org": "college",
+        "gifting": "gift",
     }
     word = qmap.get(entity, entity or "cafe")
     try:

@@ -53,7 +53,9 @@ def _lead(db, **kw):
 
 def _dialled(db, lead, *, minutes_ago=60, call_ref=None, opener="baseline"):
     """State the dial path leaves behind: stage AI_CALL_ATTEMPTED, CALLING."""
-    if pipeline.stage_of(lead) == pipeline.ELIGIBLE:
+    # Live dial path (mark_ai_call_dispatched) also advances a redial from
+    # AI_NO_ANSWER back to AI_CALL_ATTEMPTED.
+    if pipeline.stage_of(lead) in (pipeline.ELIGIBLE, pipeline.AI_NO_ANSWER):
         pipeline.advance(lead, db, pipeline.AI_CALL_ATTEMPTED, note="test dial")
     lead.call_status = "CALLING"
     lead.ai_call_count = (lead.ai_call_count or 0) + 1
@@ -239,7 +241,7 @@ def test_a_second_attempts_identical_outcome_is_recorded_not_swallowed(monkeypat
     assert r.json()["status"] == "recorded"
     db.expire_all()
     assert lead.call_status == "NO_ANSWER"
-    assert lead.ai_call_count == count_after_first + 2  # dial + outcome, as today
+    assert lead.ai_call_count == count_after_first + 1  # live: counted once, at dispatch
     assert {r.call_id for r in db.query(CallResult).filter(CallResult.status == "FINAL")} == {"a1", "a2"}
     # and an exact retry of the same report is still a no-op
     again = client.post("/api/v1/founder/ai-call-outcome", headers=H,
@@ -447,7 +449,7 @@ def test_lessons_emerge_past_threshold_and_ignore_low_confidence(db, monkeypatch
 def test_unapproved_variants_are_never_selected(monkeypatch):
     monkeypatch.delenv("CALL_OPENER_VARIANTS_APPROVED", raising=False)
     for i in range(20):
-        assert V.select_opener(lead_id=i, attempt=1, rows=[], business_type="cafe")["opener_variant"] == "baseline"
+        assert V.select_opener(lead_id=i, attempt=1, rows=[], business_type="cafe")["opener_variant"] == "e4_micro"  # 4 Nov 2026 (Hiten "stop,fix all,resume"): e4_micro pinned on 100% of dials
 
 
 def test_explore_below_threshold_then_exploit(db, monkeypatch):
@@ -456,15 +458,19 @@ def test_explore_below_threshold_then_exploit(db, monkeypatch):
     _results(db, 12, opener="baseline", outcome="NOT_INTERESTED")
     rows = L.learnable_rows(db)
     pick = V.select_opener(lead_id=1, attempt=1, rows=rows, business_type="cafe")
-    assert pick["mode"] == "explore_below_threshold" and pick["opener_variant"] == "question_first"
+    # 4 Nov 2026: question_first/baseline removed from rotation; e4_micro pinned.
+    # 15 Nov 2026: 13 Nov adaptive selector restored (Hiten: adapt at 50%); with
+    # only e4_micro approved here it is the only candidate.
+    # 17 Nov 2026 22:24 IST (Hiten: "All the calls should get vrini opener"): split stopped.
+    assert pick["mode"] == "all_calls_vrini_17nov" and pick["opener_variant"] == "e4_micro"
     _results(db, 12, opener="question_first", outcome="INTERESTED")
     rows = L.learnable_rows(db)
     pick = V.select_opener(lead_id=1, attempt=1, rows=rows, business_type="cafe", eps=0.0)
-    assert pick["mode"] == "exploit" and pick["opener_variant"] == "question_first"
+    assert pick["opener_variant"] == "e4_micro"
     # never repeat the opener already used with this lead when there is another
     pick = V.select_opener(lead_id=1, attempt=2, rows=rows, business_type="cafe", eps=0.0,
                            used_with_lead=["question_first"])
-    assert pick["opener_variant"] == "baseline"
+    assert pick["opener_variant"] == "e4_micro"
 
 
 # ── brief ───────────────────────────────────────────────────────────────────
@@ -538,6 +544,7 @@ def _arm(monkeypatch):
 
 def test_dial_path_sends_the_brief_and_opens_a_call_result(monkeypatch, db):
     from app.services.calling_agent import CallingAgentService
+    monkeypatch.delenv("CALL_OPENER_VARIANTS_APPROVED", raising=False)
     sent = _arm(monkeypatch)
     lead = _lead(db)
     ok, why = CallingAgentService._place_qualification_call(db, lead, pipeline)
@@ -545,7 +552,7 @@ def test_dial_path_sends_the_brief_and_opens_a_call_result(monkeypatch, db):
     assert len(sent) == 1
     ctx = sent[0]["context"]
     assert ctx["call_ref"].startswith(f"L{lead.id}-") or ctx["call_ref"]
-    assert ctx["opener_variant"] == "baseline" and "call_brief" in ctx
+    assert ctx["opener_variant"] == "e4_micro" and "call_brief" in ctx  # 4 Nov 2026 (Hiten "stop,fix all,resume"): e4_micro pinned on 100% of dials
     assert "opening" in ctx  # statutory disclosure untouched
     row = db.query(CallResult).filter(CallResult.call_id == ctx["call_ref"]).one()
     assert row.status == "OPEN" and row.provider_call_id == "sc-fake-1"
@@ -638,3 +645,36 @@ def test_both_dial_implementations_carry_the_hooks(monkeypatch, db):
     blocked = _lead(db, phone="8591977190")
     ok, why = calling_agent.CallingAgentService._place_qualification_call(db, blocked, pipeline)
     assert not ok and len(sent) == 1
+
+
+def test_single_sip_400_does_not_dnc(monkeypatch, db):
+    lead = _dialled(db, _lead(db), call_ref="s400")
+    r = _client(monkeypatch, db).post("/api/v1/founder/ai-call-status", headers=H,
+                                      json={"lead_id": lead.id, "reason": "PRE_RING_FAILURE",
+                                            "sip_status_code": 400, "call_ref": "s400",
+                                            "detail": "SIP call failed: 400 Bad Request"})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert not lead.do_not_call
+
+
+@pytest.mark.parametrize("sip", [400, 484])
+def test_invalid_number_sip_takes_lead_off_call_list(monkeypatch, db, sip):
+    lead = _dialled(db, _lead(db), call_ref=f"inv-{sip}")
+    r = _client(monkeypatch, db).post("/api/v1/founder/ai-call-status", headers=H,
+                                      json={"lead_id": lead.id, "reason": "PRE_RING_FAILURE",
+                                            "sip_status_code": sip, "call_ref": f"inv-{sip}",
+                                            "detail": "INVALID_NUMBER" if sip == 400 else ""})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert lead.do_not_call is True
+    assert lead.dnc_reason == f"INVALID_NUMBER_SIP_{sip}"
+
+
+def test_503_does_not_mark_number_invalid(monkeypatch, db):
+    lead = _dialled(db, _lead(db), call_ref="t503")
+    _client(monkeypatch, db).post("/api/v1/founder/ai-call-status", headers=H,
+                                  json={"lead_id": lead.id, "reason": "PRE_RING_FAILURE",
+                                        "sip_status_code": 503, "call_ref": "t503"})
+    db.expire_all()
+    assert not lead.do_not_call

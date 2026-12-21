@@ -138,8 +138,15 @@ def sweep(db, reverify=True) -> dict:
     from app.models.models import B2BLead, WorkflowEvent
     from app.services.email_verifier import verify_email
 
+    from app.services.gate1_holds import sweep_protected
+    held_before = _gate1_hold_snapshot(db)
+
     demoted, flagged = 0, 0
     for l in db.query(B2BLead).all():
+        # Gate 1 holds are terminal. A boot must not restamp, demote, purge,
+        # or relabel them, including when reverify is on.
+        if sweep_protected(l):
+            continue
         # Reconcile the legacy boolean with the trust level FIRST. Something
         # outside this application keeps writing email_verified=1 with no trust
         # level and no source — 16 rows appeared that way, two of them carrying
@@ -191,14 +198,20 @@ def sweep(db, reverify=True) -> dict:
         # emailed successfully, then deleted on the next boot because the
         # verifier dislikes a generic "admin" prefix. A heuristic about what an
         # address looks like cannot outrank an SMTP server accepting it.
+        # 4 Nov 2026 (Hiten approved): SMTP acceptance by our own Zoho is NOT
+        # delivery; bounces arrive hours later. Only a reply proves the mailbox.
+        # (All 6 bounces on 3 Nov were addresses promoted here by EMAIL_SENT.)
         _delivered = db.query(WorkflowEvent).filter(
             WorkflowEvent.lead_id == l.id,
-            WorkflowEvent.event_type == "EMAIL_SENT").first() is not None
-        if _delivered and trust not in ("PURGED",):
+            WorkflowEvent.event_type.in_(("EMAIL_REPLIED", "EMAIL_REPLY_RECEIVED"))).first() is not None
+        # 12 Oct 2026: a LATER hard bounce outranks an earlier delivery. Without
+        # this, every API boot silently re-promoted BOUNCED -> VERIFIED (lead 87
+        # flip-flopped 26x since 1 Oct) and the worker sweep re-demoted it.
+        if _delivered and trust not in ("PURGED", "BOUNCED"):
             if trust not in SENDABLE:
                 l.email_trust = "VERIFIED"
                 l.email_verified = True
-                l.email_source = l.email_source or "DELIVERED"
+                l.email_source = l.email_source or "REPLIED"   # never invent "DELIVERED"
             stamp(l)
             continue
 
@@ -226,8 +239,52 @@ def sweep(db, reverify=True) -> dict:
                 demoted += 1
         stamp(l)
 
+    held_after = _gate1_hold_snapshot(db)
+    if held_before != held_after:
+        db.rollback()
+        raise RuntimeError("trust sweep attempted to rewrite a Gate 1 hold")
     db.commit()
     return {"demoted_to_purged": demoted, "out_of_band_flagged": flagged}
+
+
+def _gate1_hold_snapshot(db):
+    """Statuses a process start is not allowed to rewrite."""
+    from sqlalchemy import inspect, text
+    from app.models.models import B2BLead, OutboundWhatsApp, OutreachReminder
+    from app.services.gate1_holds import sweep_protected
+
+    leads = tuple(sorted(
+        (l.id,
+         l.status,
+         l.contact_status,
+         bool(l.do_not_call),
+         (l.consent_status or "UNKNOWN").upper(),
+         l.dnc_reason,
+         l.email,
+         l.phone,
+         l.whatsapp_number,
+         l.consent_phone)
+        for l in db.query(B2BLead).all()
+        if sweep_protected(l)
+    ))
+    whatsapp = tuple(sorted(
+        (r.id, r.status, None if r.delivered_at is None else "set")
+        for r in db.query(OutboundWhatsApp).all()
+        if (r.status or "") in {"BLOCKED_NO_PROVIDER_EVENT", "BLOCKED_DNC"}
+    ))
+    reminders = tuple(sorted(
+        (r.id, r.status)
+        for r in db.query(OutreachReminder).all()
+        if (r.status or "") == "REJECTED_NO_CONSENT"
+    ))
+    quarantine = ()
+    bind = db.get_bind()
+    if "klaviyo_delivery_quarantine" in inspect(bind).get_table_names():
+        quarantine = tuple(db.execute(text(
+            "SELECT provider_event_id, resolution_status, reason "
+            "FROM klaviyo_delivery_quarantine ORDER BY provider_event_id"
+        )).fetchall())
+    return (leads, whatsapp, reminders, quarantine)
 
 
 # ── Actionability, independent of trust ──────────────────────────────────────
@@ -273,6 +330,10 @@ def actionable(lead) -> tuple[bool, str]:
     Should we contact this business today? Trust is checked separately by
     sendable(); this is purely the commercial decision.
     """
+    from app.services.gate1_holds import ineligibility
+    held = ineligibility(lead)
+    if held:
+        return False, held
     st = (getattr(lead, "contact_status", "") or "CONTACTABLE").upper()
     if st in ACTIONABLE:
         return True, st

@@ -80,7 +80,7 @@ def infer_intent(event: WorkflowEvent) -> str:
     except Exception:
         pass
 
-    # Opt-out / stop language first — "remove me" is OPTED_OUT, not a soft no.
+    # Opt-out / stop language first â€” "remove me" is OPTED_OUT, not a soft no.
     if any(
         x in text
         for x in (
@@ -298,7 +298,7 @@ def run_automatic_cycle(db: Session, limit: int = 20) -> dict:
     memory = sync_inbound_memory(db)
     # The same selector run_cycle uses, rather than a second one. This function
     # used to take the top `limit` by B2BLead.score, and score is 0 on nearly
-    # every row — so it re-examined the identical 20 leads every cycle, none of
+    # every row â€” so it re-examined the identical 20 leads every cycle, none of
     # which had a usable channel, and sent nothing for as long as it ran while
     # logging a healthy pass. See smart_outreach.select_candidates.
     leads = select_candidates(db, limit)
@@ -312,6 +312,10 @@ def run_automatic_cycle(db: Session, limit: int = 20) -> dict:
             # Learning only shapes the content/questions of each method.
             # SEND_CATALOGUE, warm touches, and skips all go through execute_one.
             results.append({"lead_id": lead.id, "company": lead.company, **execute_one(db, lead)})
+            # 15 Oct lock fix: end the write transaction per lead. Without this the
+            # whole 160-lead pass ran in ONE transaction and held the SQLite write
+            # lock ~6 min of every 10-min worker cycle (probe 15:06:22-15:12:13).
+            db.commit()
         except Exception as exc:
             db.rollback()
             results.append(

@@ -88,42 +88,58 @@ def is_sqlite_locked(exc: BaseException) -> bool:
     return False
 
 
-def commit_with_retry(db, *, attempts: int = 6, base_delay: float = 0.05):
-    """
-    Commit with short exponential backoff on SQLite lock contention.
+class LockedWriteLost(RuntimeError):
+    """A commit hit 'database is locked', was rolled back, and no redo was
+    supplied: the pending writes are GONE. Raised instead of the old
+    behaviour (retrying commit() on an empty, rolled-back session and
+    returning as if it succeeded)."""
 
-    Multi-process writers (api/worker/webhooks) still race under WAL;
-    busy_timeout waits inside SQLite, this retries the whole commit if the
-    wait still expired. Do NOT hold the session across network I/O — commit
-    before dials, then call this for the post-dial lead UPDATE.
-    """
-    from sqlalchemy.exc import OperationalError
 
-    last = None
+def commit_with_retry(db, *, attempts: int = 6, base_delay: float = 0.05,
+                      redo=None):
+    """
+    Commit with exponential backoff on SQLite lock contention.
+
+    fix4: a failed commit leaves the SQLAlchemy session needing rollback,
+    which discards every pending change. So on a lock we roll back and then:
+      - if ``redo`` (a no-arg callable that re-applies the unit of work to
+        ``db``) is given, call it and commit again;
+      - otherwise raise LockedWriteLost - never a silent empty commit.
+    Do NOT hold the session across network I/O - commit before dials.
+    """
+    import random as _random
     for i in range(max(1, attempts)):
         try:
             db.commit()
             return
-        except OperationalError as e:
-            last = e
-            if not is_sqlite_locked(e) or i == attempts - 1:
+        except Exception as e:  # noqa: BLE001
+            if not is_sqlite_locked(e):
                 raise
             try:
                 db.rollback()
             except Exception:
                 pass
-            time.sleep(base_delay * (2 ** i))
-        except sqlite3.OperationalError as e:
-            last = e
-            if not is_sqlite_locked(e) or i == attempts - 1:
+            if redo is None:
+                raise LockedWriteLost(
+                    "database locked; pending writes rolled back and no redo "
+                    "supplied: %s" % e) from e
+            if i == attempts - 1:
                 raise
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            time.sleep(base_delay * (2 ** i))
-    if last:
-        raise last
+            time.sleep(base_delay * (2 ** i) + _random.random() * base_delay)
+            redo()
+
+
+def run_with_retry(db, fn, *, attempts: int = 6, base_delay: float = 0.05):
+    """Run fn() (which writes to db) and commit; on a lock, roll back and run
+    fn() again. Returns fn's result from the attempt that committed."""
+    box = {}
+
+    def _do():
+        box["r"] = fn()
+
+    _do()
+    commit_with_retry(db, attempts=attempts, base_delay=base_delay, redo=_do)
+    return box.get("r")
 
 
 def get_db():

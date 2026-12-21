@@ -138,11 +138,50 @@ def resolve(db) -> dict:
     return accounts
 
 
+# reaudit-fix 29 Oct 2026: account_for() used to load EVERY lead as a full ORM
+# object on each call, and the decision engine calls it twice per lead
+# evaluated (account_for + can_contact_new). It now reads only the 4 columns
+# account_key() needs, builds a key -> lead-id index once per DB session
+# (refreshed after _INDEX_TTL_S), and loads only the sibling leads. The
+# siblings are re-checked with account_key() on the live objects, so the
+# grouping rule itself is unchanged.
+_INDEX_TTL_S = 30.0
+
+
+class _KeyRow:
+    __slots__ = ("id", "website", "email", "company")
+
+    def __init__(self, r):
+        self.id, self.website, self.email, self.company = r
+
+
+def _account_index(db) -> dict:
+    import time
+    from app.models.models import B2BLead
+    info = getattr(db, "info", None)
+    now = time.monotonic()
+    if isinstance(info, dict):
+        hit = info.get("_reaudit_account_index")
+        if hit and now - hit[0] < _INDEX_TTL_S:
+            return hit[1]
+    idx: dict = {}
+    for r in db.query(B2BLead.id, B2BLead.website, B2BLead.email, B2BLead.company).all():
+        idx.setdefault(account_key(_KeyRow(tuple(r)))[0], set()).add(r[0])
+    if isinstance(info, dict):
+        info["_reaudit_account_index"] = (now, idx)
+    return idx
+
+
 def account_for(lead, db) -> dict:
     """The account this lead belongs to, with its siblings."""
     from app.models.models import B2BLead
     k, basis = account_key(lead)
-    sibs = [l for l in db.query(B2BLead).all() if account_key(l)[0] == k]
+    ids = set(_account_index(db).get(k, set()))
+    if getattr(lead, "id", None) is not None:
+        ids.add(lead.id)
+    cand = (db.query(B2BLead).filter(B2BLead.id.in_(sorted(ids))).order_by(B2BLead.id).all()
+            if ids else [])
+    sibs = [l for l in cand if account_key(l)[0] == k]
     return {"key": k, "basis": basis, "leads": sibs, "branch_count": len(sibs),
             "is_chain": len(sibs) >= 3,
             "name": sorted({l.company or "" for l in sibs})[0] if sibs

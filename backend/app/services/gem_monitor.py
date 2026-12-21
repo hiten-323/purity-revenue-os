@@ -308,14 +308,14 @@ def evaluate_and_score_tender(t: GovTender):
     # 8. Proposal Writer
     t.proposal_text = f"""TECHNICAL & COMMERCIAL BID PROPOSAL
     
-Bidder: Pure Pantry Provisions Pvt Ltd (Brand: Purity Beans)
+Bidder: Pure Pantry Provisions (Proprietorship; Brand: Purity Beans)
 Tender ID: {t.tender_id}
 Department: {t.department}
 
 We are pleased to submit our bid for supplying Purity Beans Premium Instant Coffee.
 
 Our Unique Selling Proposition (USP):
-1. 100% Coffee, Zero Chicory: Delivering rich, unadulterated flavor.
+1. Pure Coffee, No Chicory (Purica, Purista, Bold, Prima): Delivering rich, unadulterated flavor.
 2. Premium Packaging: Supplied in premium air-tight glass jars to retain aroma and freshness.
 3. Small Batch Production: Ensures strict quality control and consistent sensory scores.
 4. Food Safety Compliant: Certified under FSSAI, ISO, and state food safety boards.

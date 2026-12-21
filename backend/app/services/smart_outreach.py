@@ -366,13 +366,36 @@ def _audience(category: str | None) -> str:
 
 def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
                  touch: str | None = None) -> tuple[str, str]:
+    """16 Nov 2026 (Hiten, 10:08 PM + 10:24 PM IST): every touch (intro/nudge/proof/ask/breakup) of a
+    DOMESTIC lead uses the domestic subject (no business name); export and "Re:" subjects and all bodies
+    are unchanged."""
+    subject, body = _render_email_copy(lead, profile, touch_number, touch)
+    which = (touch or "").lower() or ("intro" if touch_number <= 1 else "nudge")
+    if which != "intro":
+        from app.services.outreach_engine import domestic_followup_subject
+        subject = domestic_followup_subject(lead, subject)
+    else:
+        # 16 Nov 2026 10:24 PM IST (Hiten, card t112s540): the older intro subjects ("Coffee for {company}",
+        # "Distribution partnership — Purity Beans", ...) also become the domestic subject; export unchanged.
+        from app.services.outreach_engine import domestic_intro_subject
+        subject = domestic_intro_subject(lead, subject)
+    # 17 Nov 2026 (Hiten, via CRO): generic inboxes greet the business, not a name.
+    from app.services.email_greeting import apply_generic_inbox_greeting
+    body = apply_generic_inbox_greeting(getattr(lead, "email", "") or "", getattr(lead, "company", "") or "", body)
+    return subject, body
+
+
+def _render_email_copy(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
+                       touch: str | None = None) -> tuple[str, str]:
     """Category-specific copy for the cadence touch that is actually due.
 
     touch_number is kept for callers/tests. Prefer `touch` (intro/nudge/proof/
     ask/breakup) when the sequence engine named one — otherwise every follow-up
     was the same "just following up" paragraph.
     """
+    from app.services.email_greeting import has_usable_business_name
     n = _name(lead)
+    named = has_usable_business_name(lead.company or "")
     company = lead.company or "your company"
     city = lead.city or "your market"
     cat = profile.category or "UNKNOWN"
@@ -395,28 +418,52 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
             f"Hi {n},\n\nWe’re introducing Purity Beans premium instant coffee for selected retail partners in {city}. The proposition is designed around shelf-ready packs and healthy retailer economics.\n\nMay I send the catalogue and trade details?",
         ),
         "CAFE": (
-            f"Coffee for {company}",
-            f"Hi {n},\n\nI noticed {company} in {city} and thought Purity Beans could sit well on your café menu — consistent premium instant for rush hours without a full espresso setup.\n\nWould you like me to send the range (and a sample if useful)?",
+            f"Coffee for {company}" if named else "Coffee for your café",
+            (
+                f"Hi {n},\n\nI noticed {company} in {city} and thought Purity Beans could sit well on your café menu — consistent premium instant for rush hours without a full espresso setup.\n\nWould you like me to send the range?"
+                if named else
+                f"Hi {n},\n\nI noticed a café in {city} and thought Purity Beans could sit well on your café menu — consistent premium instant for rush hours without a full espresso setup.\n\nWould you like me to send the range?"
+            ),
         ),
         "RESTAURANT": (
-            f"Kitchen coffee supply for {company}",
-            f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We supply Purity Beans to restaurants that want a consistent cup for guests without extra barista load.\n\nMay I send the range for {company} to evaluate?",
+            f"Kitchen coffee supply for {company}" if named else "Kitchen coffee supply",
+            (
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We supply Purity Beans to restaurants that want a consistent cup for guests without extra barista load.\n\nMay I send the range for {company} to evaluate?"
+                if named else
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We supply Purity Beans to restaurants that want a consistent cup for guests without extra barista load.\n\nMay I send the range to evaluate?"
+            ),
         ),
         "CANTEEN": (
-            f"Canteen coffee supply — {company}",
-            f"Hi {n},\n\nWe supply Purity Beans in bulk for staff canteens and industrial kitchens. Consistent taste, simple prep, B2B refill.\n\nWould a catalogue and pack sizes help {company}?",
+            f"Canteen coffee supply — {company}" if named else "Canteen coffee supply",
+            (
+                f"Hi {n},\n\nWe supply Purity Beans in bulk for staff canteens and industrial kitchens. Consistent taste, simple prep, B2B refill.\n\nWould a catalogue and pack sizes help {company}?"
+                if named else
+                f"Hi {n},\n\nWe supply Purity Beans in bulk for staff canteens and industrial kitchens. Consistent taste, simple prep, B2B refill.\n\nWould a catalogue and pack sizes help?"
+            ),
         ),
         "HOSPITAL": (
-            f"Visitor and staff coffee — {company}",
-            f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. Hospitals typically need a reliable pantry/visitor coffee that isn’t espresso-dependent.\n\nIf {company} handles F&B or pantry, may I send the range?",
+            f"Visitor and staff coffee — {company}" if named else "Visitor and staff coffee",
+            (
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. Hospitals typically need a reliable pantry/visitor coffee that isn’t espresso-dependent.\n\nIf {company} handles F&B or pantry, may I send the range?"
+                if named else
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. Hospitals typically need a reliable pantry/visitor coffee that isn’t espresso-dependent.\n\nIf you handle F&B or pantry, may I send the range?"
+            ),
         ),
         "HORECA": (
-            f"Coffee supply for {company}",
-            f"Hi {n},\n\nI came across {company} and thought Purity Beans could be relevant for your coffee requirements. We supply premium instant coffee with consistent product and B2B supply support.\n\nWould you like me to send the range for evaluation?",
+            f"Coffee supply for {company}" if named else "Coffee supply",
+            (
+                f"Hi {n},\n\nI came across {company} and thought Purity Beans could be relevant for your coffee requirements. We supply premium instant coffee with consistent product and B2B supply support.\n\nWould you like me to send the range for evaluation?"
+                if named else
+                f"Hi {n},\n\nI thought Purity Beans could be relevant for your coffee requirements. We supply premium instant coffee with consistent product and B2B supply support.\n\nWould you like me to send the range for evaluation?"
+            ),
         ),
         "HOTEL": (
             "Purity Beans — hotel coffee supply",
-            f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re onboarding selected hospitality partners for Purity Beans.\n\nIf coffee procurement is relevant at {company}, may I send the range and commercial information?",
+            (
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re onboarding selected hospitality partners for Purity Beans.\n\nIf coffee procurement is relevant at {company}, may I send the range and commercial information?"
+                if named else
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re onboarding selected hospitality partners for Purity Beans.\n\nIf coffee procurement is relevant for you, may I send the range and commercial information?"
+            ),
         ),
         "CORPORATE": (
             "Office coffee option — Purity Beans",
@@ -424,7 +471,11 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
         ),
         "PROCUREMENT": (
             "B2B coffee supply — Purity Beans",
-            f"Hi {n},\n\nI’m reaching out from Pure Pantry Provisions regarding B2B supply of Purity Beans instant coffee. We can share product, pack-size, commercial and supply information for evaluation.\n\nAre you the right person for coffee/pantry procurement at {company}?",
+            (
+                f"Hi {n},\n\nI’m reaching out from Pure Pantry Provisions regarding B2B supply of Purity Beans instant coffee. We can share product, pack-size, commercial and supply information for evaluation.\n\nAre you the right person for coffee/pantry procurement at {company}?"
+                if named else
+                f"Hi {n},\n\nI’m reaching out from Pure Pantry Provisions regarding B2B supply of Purity Beans instant coffee. We can share product, pack-size, commercial and supply information for evaluation.\n\nAre you the right person for coffee/pantry procurement?"
+            ),
         ),
         "GIFTING": (
             "Corporate coffee gifting — Purity Beans",
@@ -432,18 +483,26 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
         ),
         "PRIVATE_LABEL": (
             "Private-label coffee — Pure Pantry Provisions",
-            f"Hi {n},\n\nWe support private-label coffee programmes with custom packaging and B2B supply. If {company} is evaluating a coffee line, I can share our capabilities and the domestic terms: any quantity / no MOQ.\n\nWould you like the information?",
+            (
+                f"Hi {n},\n\nWe support private-label coffee programmes with custom packaging and B2B supply. If {company} is evaluating a coffee line, I can share our capabilities and MOQ details.\n\nWould you like the information?"
+                if named else
+                f"Hi {n},\n\nWe support private-label coffee programmes with custom packaging and B2B supply. If you are evaluating a coffee line, I can share our capabilities and MOQ details.\n\nWould you like the information?"
+            ),
         ),
         "UNKNOWN": (
             "A quick coffee supply question",
-            f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re introducing Purity Beans, a premium instant coffee range, and I wanted to check whether coffee sourcing is relevant at {company}.\n\nIf yes, may I send a short catalogue?",
+            (
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re introducing Purity Beans, a premium instant coffee range, and I wanted to check whether coffee sourcing is relevant at {company}.\n\nIf yes, may I send a short catalogue?"
+                if named else
+                f"Hi {n},\n\nI’m Hiten from Pure Pantry Provisions. We’re introducing Purity Beans, a premium instant coffee range, and I wanted to check whether coffee sourcing is relevant for you.\n\nIf yes, may I send a short catalogue?"
+            ),
         ),
     }
     if which == "intro":
         return intro.get(cat, intro["UNKNOWN"])
     if which == "nudge":
         return (
-            f"Quick check-in — Purity Beans for {company}",
+            f"Quick check-in — Purity Beans for {company}" if named else "Quick check-in — Purity Beans",
             f"Hi {n},\n\nJust a short note in case my earlier mail on Purity Beans was easy to miss. "
             f"We work with selected {audience} in {city}.\n\nIf coffee sourcing is relevant, I can send the range — no pitch call required.",
         )
@@ -460,24 +519,39 @@ def render_email(lead: B2BLead, profile: OutreachProfile, touch_number: int = 1,
         proof = proofs.get(cat, f"selected {audience} use it as a reliable B2B cup")
         return (
             f"How {audience} use Purity Beans",
-            f"Hi {n},\n\nA useful datapoint for {company}: {proof}.\n\nHappy to send the catalogue or the rate card if that would help you judge it.",
+            (
+                f"Hi {n},\n\nA useful datapoint for {company}: {proof}.\n\nHappy to send the catalogue if that would help you judge it."
+                if named else
+                f"Hi {n},\n\nA useful datapoint: {proof}.\n\nHappy to send the catalogue if that would help you judge it."
+            ),
         )
     if which == "ask":
         return (
-            f"Rate card or a 15-minute call — {company}?",
-            f"Hi {n},\n\nI’ll keep this direct. Would the rate card, a catalogue, or a 15-minute call be useful for {company}?\n\nIf coffee isn’t a fit, a one-line “not now” is enough and I’ll close the file.",
+            f"Catalogue or a 15-minute call — {company}?" if named else "Catalogue or a 15-minute call?",
+            (
+                f"Hi {n},\n\nI’ll keep this direct. Would a catalogue or a 15-minute call be useful for {company}?\n\nIf coffee isn’t a fit, a one-line “not now” is enough and I’ll close the file."
+                if named else
+                f"Hi {n},\n\nI’ll keep this direct. Would a catalogue or a 15-minute call be useful?\n\nIf coffee isn’t a fit, a one-line “not now” is enough and I’ll close the file."
+            ),
         )
     return (
-        f"Should I close the file for {company}?",
+        f"Should I close the file for {company}?" if named else "Should I close the file?",
         f"Hi {n},\n\nI’ve reached out a few times about Purity Beans and don’t want to add noise.\n\nIf I should close your file, just say so. If there’s a better person or a later window, I’m happy to follow that instead.",
     )
 
 
 def _wa_text(lead: B2BLead, profile: OutreachProfile) -> str:
+    from app.services.email_greeting import has_usable_business_name
     n = _name(lead)
+    if has_usable_business_name(lead.company or ""):
+        return (
+            f"Hi {n}, Hiten here from Pure Pantry Provisions. We’re introducing Purity Beans "
+            f"and thought it may be relevant for {lead.company or 'your business'}. "
+            "Would you like me to send the catalogue?"
+        )
     return (
         f"Hi {n}, Hiten here from Pure Pantry Provisions. We’re introducing Purity Beans "
-        f"and thought it may be relevant for {lead.company or 'your business'}. "
+        "and thought it may be relevant. "
         "Would you like me to send the catalogue?"
     )
 
@@ -495,14 +569,20 @@ def _call_followup_text(lead: B2BLead, profile: OutreachProfile) -> str:
     handles other touches, because Meta approves exact template text per
     campaign, not a channel in general.
     """
-    from app.services.b2b_terms import DOMESTIC_B2B_TERMS
+    from app.services.email_greeting import has_usable_business_name
     n = _name(lead)
+    if has_usable_business_name(lead.company or ""):
+        return (
+            f"Hi {n}, Hiten here from Pure Pantry Provisions — following up on our call. "
+            f"As discussed, here's a bit more on Purity Beans for {lead.company or 'your business'}: "
+            "pure coffee with no chicory in our pure range (Purica, Purista, Bold), clean label, certified food-grade glass jars, FSSAI licensed, PAN-India dispatch. "
+            "Happy to send the catalogue or set up a quick call with the founder — just let me know which."
+        )
     return (
         f"Hi {n}, Hiten here from Pure Pantry Provisions — following up on our call. "
-        f"As discussed, here's a bit more on Purity Beans for {lead.company or 'your business'}: "
-        f"{DOMESTIC_B2B_TERMS}. "
-        "FSSAI licensed, PAN-India dispatch. "
-        "Happy to send the rate card or set up a quick call with the founder — just let me know which."
+        "As discussed, here's a bit more on Purity Beans: "
+        "pure coffee with no chicory in our pure range (Purica, Purista, Bold), clean label, certified food-grade glass jars, FSSAI licensed, PAN-India dispatch. "
+        "Happy to send the catalogue or set up a quick call with the founder — just let me know which."
     )
 
 
@@ -517,13 +597,11 @@ def _negative(history: list[Any]) -> bool:
     """
     Has this contact told us to stop?
 
-    This compared UPPERCASE needles against text _text() had already
-    lowercased, so nothing ever matched and UNSUBSCRIBED did not stop
-    automation — an opt-out was recorded and then ignored. decision_engine
-    honoured the same events correctly, which is precisely the damage two
-    decision authorities do.
+    Ignore administrative CONTACT_STATUS_SET audit rows because live
+    lead.contact_status is checked directly alongside this helper.
     """
-    text = _text(*[(getattr(e, "event_type", ""), getattr(e, "payload", "")) for e in history])
+    relevant = [e for e in history if getattr(e, "event_type", "") != "CONTACT_STATUS_SET"]
+    text = _text(*[(getattr(e, "event_type", ""), getattr(e, "payload", "")) for e in relevant])
     return _mentions(text, *SUPPRESSION_EVENTS)
 
 
@@ -625,7 +703,8 @@ def plan_touch(db: Session, lead: B2BLead, profile: OutreachProfile | None = Non
     if profile.intent == "CATALOGUE_REQUESTED":
         # Prefer WA only with recorded consent; else email catalogue.
         consent = (getattr(lead, "consent_status", None) or "UNKNOWN").upper()
-        channel = "whatsapp" if consent in ("EXPLICIT", "OPTED_IN") else "email"
+        c_src = getattr(lead, "consent_source", "") or ""
+        channel = "whatsapp" if (consent in ("EXPLICIT", "OPTED_IN") and c_src == "AI_CALL_WHATSAPP_REQUEST") else "email"
         return {
             "action": "SEND_CATALOGUE",
             "channel": channel,
@@ -834,12 +913,12 @@ def _adapt_email_to_learning(body: str, learning: dict) -> str:
         return body
     intent = learning["learned_intent"]
     cta = {
-        "SAMPLE_REQUESTED": "If useful, I can share the current domestic terms and rate card.",
+        "SAMPLE_REQUESTED": "If useful, I can send the catalogue and pack-size range so you can evaluate it.",
         "CATALOGUE_REQUESTED": "If useful, I can send the catalogue and pack-size range.",
         "PRICING_REQUESTED": "If commercial details are useful, I can have the founder share the current terms.",
         "MEETING_REQUESTED": "If useful, we can arrange a short conversation with the founder.",
         "CALLBACK": "If useful, tell me a convenient time and the founder can follow up.",
-        "INTERESTED": "If useful, I can send the range and the rate card.",
+        "INTERESTED": "If useful, I can send the range and pack sizes.",
     }.get(intent)
     if not cta:
         return body
@@ -855,6 +934,10 @@ def execute_one(db: Session, lead: B2BLead) -> dict:
     decision = plan_touch(db, lead, profile)
     if not decision["execute"]:
         return {**decision, "status": "SKIPPED"}
+    from app.services.email_greeting import has_usable_business_name
+    if not has_usable_business_name(getattr(lead, "company", "") or ""):
+        return {**decision, "status": "SKIPPED",
+                "reason": "no usable company name — will not draft until a real name is on file"}
 
     # Hard duplicate guard: never two proven first touches.
     if decision["action"] == "WARM_FIRST_TOUCH" and _proven_email_touches(db, lead.id):
@@ -935,6 +1018,10 @@ def execute_one(db: Session, lead: B2BLead) -> dict:
             ok, why = False, f"HELD: repeat-send guard unavailable ({exc.__class__.__name__})"
         if not ok:
             return {**decision, "status": "SKIPPED", "reason": why}
+        from app.services import human_pace as _hp
+        _hp_ok, _hp_why = _hp.may_send_email()
+        if not _hp_ok:
+            return {**decision, "status": "SKIPPED", "reason": _hp_why}
         reservation = _reserve_send(db, lead, profile, decision["action"], step_key)
         if reservation is None:
             return {**decision, "status": "SKIPPED",
@@ -947,41 +1034,50 @@ def execute_one(db: Session, lead: B2BLead) -> dict:
             body,
             lead_id=lead.id,
         )
+        from app.services.outbound_cohort import email_refusal
+        refused = email_refusal(email, db)
+        if refused:
+            return {**decision, "status": "BLOCKED", "reason": refused}
         result = send_email(email)
+        if result.status == "sent":
+            _hp.record_email_sent()
         status = "SENT" if result.status == "sent" else result.status.upper()
         # Never claim SENT without a provider message id when status is sent
         if status == "SENT" and not getattr(result, "message_id", None):
             status = "UNPROVEN"
-        _record(
-            db,
-            lead,
-            profile,
-            "email",
-            decision["action"],
-            status,
-            "typed_day0" if proven_n == 0 and decision["action"] != "SEND_CATALOGUE" else (
-                "catalogue_email" if decision["action"] == "SEND_CATALOGUE" else "typed_followup"
-            ),
-            error=result.error,
-            message_id=result.message_id,
-            learning=learning,
-            step_key=step_key,
-        )
-        # The SENT/FAILED touch is now the durable record; the reservation goes
-        # in the same commit. If this commit fails after a real send, the
-        # reservation survives and keeps blocking the step — fail safe.
-        try:
-            db.delete(reservation)
-        except Exception:
-            pass
+        def _record_send():
+            _record(
+                db,
+                lead,
+                profile,
+                "email",
+                decision["action"],
+                status,
+                "typed_day0" if proven_n == 0 and decision["action"] != "SEND_CATALOGUE" else (
+                    "catalogue_email" if decision["action"] == "SEND_CATALOGUE" else "typed_followup"
+                ),
+                error=result.error,
+                message_id=result.message_id,
+                learning=learning,
+                step_key=step_key,
+            )
+            # The SENT/FAILED touch is now the durable record; the reservation goes
+            # in the same commit. If this commit fails after a real send, the
+            # reservation survives and keeps blocking the step — fail safe.
+            try:
+                db.delete(reservation)
+            except Exception:
+                pass
+
+        _record_send()
         from app.database.database import commit_with_retry
-        commit_with_retry(db)
+        commit_with_retry(db, redo=_record_send)
         return {**decision, "status": status, "error": result.error, "message_id": result.message_id}
 
     if decision["channel"] == "whatsapp":
         import os
 
-        from app.services.whatsapp_sender import send_whatsapp
+        from app.services.whatsapp_sender import provider as wa_provider, send_whatsapp
 
         if decision["action"] == "SEND_CALL_FOLLOWUP":
             text = _call_followup_text(lead, profile)
@@ -996,6 +1092,45 @@ def execute_one(db: Session, lead: B2BLead) -> dict:
             text = _wa_text(lead, profile)
             campaign = None
             template_key = "catalogue_request"
+
+        from app.services.outbound_cohort import whatsapp_refusal
+        refused = whatsapp_refusal(lead, db)
+        if refused:
+            return {**decision, "status": "BLOCKED", "reason": refused}
+
+        if wa_provider() == "klaviyo":
+            from app.services import whatsapp_drafts
+            existing = next(
+                (k for k, v in whatsapp_drafts.all_drafts().items()
+                 if v.get("lead_id") == lead.id and v.get("status") in ("PENDING", "APPROVED")),
+                None,
+            )
+            if existing:
+                return {**decision, "status": "QUEUED_FOR_PACER",
+                        "reason": f"WhatsApp draft {existing} already queued"}
+            klav_tpl = (os.getenv("WA_AUTO_TEMPLATES", "pb_b2b_fullrange_hinglish").split(",")[0].strip()
+                        or "pb_b2b_fullrange_hinglish")
+            from app.services.wa_template_router import template_for
+            klav_tpl = template_for(lead, klav_tpl)  # office version only once approved + routed
+            did = whatsapp_drafts.create(lead.id, klav_tpl, {
+                "name": lead.contact_name or "",
+                "company": lead.company or "",
+                "followup_type": "warm_followup",
+                "review_text": text,
+                "flags": [],
+            })
+            _record(
+                db,
+                lead,
+                profile,
+                "whatsapp",
+                decision["action"],
+                "DRAFTED_FOR_PACER",
+                klav_tpl,
+                reason=f"queued draft {did} for Klaviyo pacer",
+            )
+            db.commit()
+            return {**decision, "status": "DRAFTED_FOR_PACER", "draft_id": did}
 
         result = send_whatsapp(lead, text, campaign_name=campaign, db=db)
         _record(
@@ -1060,15 +1195,17 @@ def select_candidates(db: Session, limit: int = 20) -> list[B2BLead]:
          1,467 leads had a channel, the first one any channel could actually
          reach ranked 904th, and the window was 160 — so both executors
          selected zero every cycle while reporting a healthy run.
-      3. Commercial rank orders what remains: final_score, or the intelligence
-         layer opportunity_score when final_score is unset. coffee_buying_score
-         only gates out fit-0 and low-fit leads (below LOW_FIT_BELOW). A cafe
-         at 95 does not outrank a distributor with a higher commercial score.
+      3. Fit orders what remains, and coffee_buying_score is the real evidence
+         (cafe 95, hotel 90, restaurant 70, kirana 65, office 45). 0 means
+         UNCLASSIFIED, not low fit, so those sort last but are never dropped.
 
     The window is bounded (limit * SCAN_FACTOR) so a cycle cannot walk 1,800
     leads looking for work. This decides who is CONSIDERED; evaluate_next_action
     still decides who may be contacted, per lead, in the caller.
     """
+    from app.services.ai_call_cycle import BUYING_INTENT_CASE
+    from app.services.lead_ordering import ring_category_small_order_clauses
+
     rows = (
         db.query(B2BLead)
         .filter(B2BLead.contact_status.notin_(["OPTED_OUT", "DO_NOT_CONTACT", "BOUNCED"]))
@@ -1079,37 +1216,17 @@ def select_candidates(db: Session, limit: int = 20) -> list[B2BLead]:
             | ((B2BLead.whatsapp_number.isnot(None)) & (B2BLead.whatsapp_number != ""))
             | ((B2BLead.phone.isnot(None)) & (B2BLead.phone != ""))
         )
-        .filter(B2BLead.coffee_buying_score >= _low_fit_floor())
-        .order_by(_contactable_first(), B2BLead.final_score.desc().nullslast(),
-                  B2BLead.id.asc())
+        .order_by(_contactable_first(),
+                  *ring_category_small_order_clauses(),  # ring > category > new/small
+                  BUYING_INTENT_CASE.asc(),
+                  B2BLead.intent_score.desc().nullslast(),
+                  B2BLead.coffee_buying_score.desc().nullslast(),
+                  B2BLead.score.desc(), B2BLead.id.desc())
         .limit(max(limit, limit * SCAN_FACTOR))
         .all()
     )
-    rows.sort(key=lambda lead: (_contactable_rank(lead), -_commercial_rank(lead), lead.id or 0))
-    return rows
-
-
-def _low_fit_floor() -> int:
-    from app.services.lead_quality import LOW_FIT_BELOW
-    return LOW_FIT_BELOW
-
-
-def _commercial_rank(lead) -> int:
-    from app.services.opportunity_intelligence import commercial_rank
-    return commercial_rank(lead)
-
-
-def _contactable_rank(lead) -> int:
-    """Python twin of _contactable_first, so a re-sort cannot undo it."""
-    from app.services.trust_promoter import MAY_SEND
-    from app.services.whatsapp_sender import CONSENT_OK
-    if (getattr(lead, "email_trust", None) or "") in MAY_SEND:
-        return 0
-    if (getattr(lead, "consent_status", None) or "") in CONSENT_OK:
-        return 0
-    if (getattr(lead, "phone", None) or "").strip():
-        return 0
-    return 1
+    from app.services.outbound_cohort import on_allow_list
+    return [row for row in rows if on_allow_list(row)]
 
 
 def run_cycle(db: Session, limit: int = 20) -> dict:

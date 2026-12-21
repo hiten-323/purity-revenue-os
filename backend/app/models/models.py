@@ -1,8 +1,8 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, JSON, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Float, DateTime, JSON, ForeignKey, Boolean, Text, CheckConstraint, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy import event
 from app.database.database import Base
-from datetime import datetime
+from datetime import datetime, timezone
 
 class User(Base):
     __tablename__ = "users"
@@ -168,6 +168,10 @@ class B2BLead(Base):
     call_duration_seconds = Column(Integer, default=0, nullable=True)
     call_attempts = Column(Integer, default=0, nullable=True)
     last_call_date = Column(DateTime, nullable=True)
+    # Persistent earliest-allowed AI retry/callback timestamp. This column
+    # already exists in production SQLite; mapping it here keeps SQLAlchemy
+    # candidate queries and final dispatch guards on the same durable value.
+    ai_retry_after = Column(DateTime, nullable=True, index=True)
     do_not_call = Column(Boolean, default=False, nullable=True)
     dnc_reason = Column(String, nullable=True)
     dnc_override_by = Column(String, nullable=True)
@@ -227,6 +231,8 @@ class B2BLead(Base):
     ai_call_count = Column(Integer, default=0, nullable=True)
     ai_interest_level = Column(String, nullable=True)       # HOT | WARM | COOL
     founder_callback_window = Column(String, nullable=True)  # what they asked for
+    ai_retry_after = Column(DateTime, nullable=True, index=True)
+    callback_retry_count = Column(Integer, default=0, nullable=True)
     lead_temperature_score = Column(Float, default=0.0, nullable=True)
     lead_temperature_tier = Column(String, nullable=True)
 
@@ -269,6 +275,8 @@ class B2BLead(Base):
     email_collected_at = Column(DateTime, nullable=True)
     email_verified_at = Column(DateTime, nullable=True)
     phone_trust = Column(String, default="UNKNOWN", nullable=True)
+    hygiene_flag = Column(String, nullable=True, index=True)  # 2026-12-20 leak guard
+    hygiene_reason = Column(String, nullable=True)
     phone_collected_at = Column(DateTime, nullable=True)
     phone_verified_at = Column(DateTime, nullable=True)
     # Fingerprint of the contact fields as the application last left them.
@@ -663,7 +671,7 @@ class RevenueOpportunity(Base):
     organization_id = Column(Integer, ForeignKey("organizations.id"), index=True)
     lead_id = Column(Integer, ForeignKey("b2b_leads.id"), nullable=True, index=True)
     kind = Column(String, default="NEW_BUSINESS")    # NEW_BUSINESS | TENDER | REORDER | UPSELL
-    status = Column(String, default="OPEN")          # OPEN | WON | LOST
+    status = Column(String, default="OPEN")          # OPEN | WON | LOST | DISQUALIFIED
     stage = Column(String, nullable=True)            # mirrors lead status while bridged
     estimated_value = Column(Float, default=0.0)     # Expected Revenue
     expected_margin = Column(Float, default=0.0)
@@ -681,7 +689,7 @@ class RevenueOpportunity(Base):
     expected_collection_date = Column(DateTime, nullable=True)
     expected_close_date = Column(DateTime, nullable=True)
     risk_level = Column(String, nullable=True)               # LOW | MEDIUM | HIGH
-    commercial_stage = Column(String, nullable=True)         # Prospecting | Qualified | Sampling | Proposal | Negotiation | Won | Lost
+    commercial_stage = Column(String, nullable=True)         # Prospecting | Qualified | Sampling | Proposal | Negotiation | Won | Lost | Disqualified
 
     organization = relationship("Organization", back_populates="opportunities")
     lead = relationship("B2BLead", foreign_keys=[lead_id])
@@ -825,6 +833,36 @@ class OutreachReminder(Base):
     status = Column(String, default="SCHEDULED", index=True)  # SCHEDULED | DONE | CANCELLED | SKIPPED
     created_at = Column(DateTime, default=datetime.utcnow)
     done_at = Column(DateTime, nullable=True)
+
+    lead = relationship("B2BLead", foreign_keys=[lead_id])
+
+
+class ScheduledCallback(Base):
+    """
+    Persistent scheduled callback for Definite Answer Follow-Up Policy.
+    Survives PM2 restarts, VPS reboots, worker restarts, and DB reconnections.
+    """
+    __tablename__ = "scheduled_callbacks"
+    id = Column(Integer, primary_key=True, index=True)
+    lead_id = Column(Integer, ForeignKey("b2b_leads.id"), nullable=False, index=True)
+    callback_requested = Column(Boolean, default=True)
+    callback_date = Column(String, nullable=True)          # YYYY-MM-DD
+    callback_time = Column(String, nullable=True)          # HH:MM (24-hour)
+    callback_timezone = Column(String, default="Asia/Kolkata")
+    callback_window_start = Column(DateTime, nullable=True, index=True)  # UTC timestamp
+    callback_window_end = Column(DateTime, nullable=True)                # UTC timestamp
+    callback_source = Column(String, default="VOICE_CALL") # VOICE_CALL | WHATSAPP_INBOUND | EMAIL_REPLY | MANUAL_FOUNDER
+    original_customer_statement = Column(Text, nullable=True)
+    transcript_reference = Column(String, nullable=True)
+    callback_confirmed = Column(Boolean, default=True)
+    callback_status = Column(String, default="CALLBACK_SCHEDULED", index=True)
+    # Statuses: CALLBACK_REQUESTED, CALLBACK_SCHEDULED, CALLBACK_DUE, CALLBACK_IN_PROGRESS,
+    #           CALLBACK_COMPLETED, CALLBACK_RESCHEDULED, CALLBACK_MISSED, CALLBACK_CANCELLED
+    assigned_channel = Column(String, default="CALL")      # CALL | WHATSAPP | EMAIL
+    assigned_owner = Column(String, default="AI_AGENT")    # AI_AGENT | FOUNDER | SALES_REP
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
 
     lead = relationship("B2BLead", foreign_keys=[lead_id])
 
@@ -1046,6 +1084,23 @@ class SubscriptionProposal(Base):
     approved_at = Column(DateTime, nullable=True)
 
 
+class B2BPayment(Base):
+    """Founder-verified B2B cash collection; one unique bank/receipt reference per payment."""
+    __tablename__ = "b2b_payments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    lead_id = Column(Integer, ForeignKey("b2b_leads.id"), nullable=False, index=True)
+    payment_reference = Column(String, nullable=False, unique=True, index=True)
+    amount_inr = Column(Float, nullable=False)
+    currency = Column(String, default="INR", nullable=False)
+    status = Column(String, default="FOUNDER_VERIFIED", nullable=False)
+    recorded_by = Column(String, default="FOUNDER", nullable=False)
+    recorded_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    evidence_note = Column(Text, nullable=True)
+
+    lead = relationship("B2BLead", foreign_keys=[lead_id])
+
+
 class LeadAttributionPath(Base):
     __tablename__ = "lead_attribution_paths"
 
@@ -1055,6 +1110,7 @@ class LeadAttributionPath(Base):
     agent_id = Column(String, nullable=False, index=True)
     weight = Column(Float, default=0.0)
     occurred_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    payment_reference = Column(String, nullable=True, index=True)
 
     lead = relationship("B2BLead", foreign_keys=[lead_id])
 
@@ -1079,15 +1135,22 @@ BLOCKED_NO_EMAIL       = "BLOCKED_NO_EMAIL"
 BLOCKED_LOW_TRUST      = "BLOCKED_LOW_TRUST"
 BLOCKED_LOW_CONFIDENCE = "BLOCKED_LOW_CONFIDENCE"
 BLOCKED_SUPPRESSED     = "BLOCKED_SUPPRESSED"
+BLOCKED_NOT_SENDABLE   = "BLOCKED_NOT_SENDABLE"
 DRAFT_BLOCKED_STATES   = (BLOCKED_NO_EMAIL, BLOCKED_LOW_TRUST,
-                          BLOCKED_LOW_CONFIDENCE, BLOCKED_SUPPRESSED)
+                          BLOCKED_LOW_CONFIDENCE, BLOCKED_SUPPRESSED,
+                          BLOCKED_NOT_SENDABLE)
 
 
 def _classify_draft_admission(lead) -> tuple[str | None, str]:
     """(blocked_status, why). None means the draft is genuinely actionable."""
     from app.services.trust_promoter import may_send, normalise
+    from app.services.email_greeting import has_usable_business_name
     ok, why = may_send(lead)
     if ok:
+        if not has_usable_business_name(getattr(lead, "company", "") or ""):
+            return BLOCKED_NOT_SENDABLE, (
+                "no usable company name — will not draft until a real name is on file"
+            )
         return None, "sendable"
     t = normalise(getattr(lead, "email_trust", None))
     if not (getattr(lead, "email", "") or "").strip():
@@ -1109,8 +1172,11 @@ def _gate_draft_insert(mapper, connection, target):
         lead_id = getattr(target, "lead_id", None)
         if not lead_id:
             return
-        from app.database.database import SessionLocal
-        _s = SessionLocal()
+        # Use the mapper's active connection, not SessionLocal. A separate
+        # global session can read a different database in tests and cannot see
+        # a lead inserted in this transaction before its EmailDraft.
+        from sqlalchemy.orm import Session
+        _s = Session(bind=connection)
         try:
             lead = _s.query(B2BLead).filter(B2BLead.id == lead_id).first()
             if lead is None:
@@ -1265,3 +1331,82 @@ def _whatsapp_must_be_reachable(target, value, oldvalue, initiator):
         # one that raises breaks an unrelated write. Say so and let it through.
         print(f"[models] whatsapp landline guard failed: {e.__class__.__name__}: {e}")
     return value
+
+
+# Register the cross-writer phone validation guard as soon as models load.
+# The listener is idempotent and shared by API, worker and standalone scripts.
+from app.services import phone_intake as _phone_intake
+_phone_intake.register(B2BLead)
+
+# 28 Nov 2026: counters default to 0 at construction, not only at flush. A new B2BLead that is scored/compared before db.flush()
+# otherwise carries None and crashes `email_opens > 0` (create_or_update_lead, 6 PM lead hunt). Covers every constructor site.
+@event.listens_for(B2BLead, "init")
+def _b2blead_counter_defaults(target, args, kwargs):
+    for _f, _v in (("email_opens", 0), ("email_clicks", 0), ("email_sequence_stage", 0), ("call_attempts", 0)):
+        if kwargs.get(_f) is None and hasattr(B2BLead, _f):
+            kwargs[_f] = _v
+
+class BuyerOpportunity(Base):
+    """Isolated domestic buyer/distributor discovery staging table.
+
+    These records are research opportunities only. They are deliberately not
+    B2BLead rows and cannot enter any outreach queue without a separate review
+    and approval workflow.
+    """
+    __tablename__ = "buyer_opportunities"
+    __table_args__ = (
+        CheckConstraint("country_code = 'IN'", name="ck_buyer_opportunity_india_only"),
+        CheckConstraint("is_end_user IN (0,1)", name="ck_buyer_opportunity_end_user"),
+        CheckConstraint("buying_signal_strength BETWEEN 0 AND 100", name="ck_buyer_opportunity_signal_score"),
+        CheckConstraint("intent_score BETWEEN 0 AND 100", name="ck_buyer_opportunity_intent_score"),
+        CheckConstraint("opening_stage IN ('ANNOUNCED','OPENING_SOON','NEWLY_OPENED','OPERATING','UNKNOWN')", name="ck_buyer_opportunity_opening_stage"),
+        CheckConstraint("buying_signal_type IN ('RFQ','SUPPLIER_SEARCH','SAMPLE_REQUEST','PROCUREMENT','BULK_REQUIREMENT','OPENING_SIGNAL','MENU_COFFEE','CATEGORY_ONLY','OTHER')", name="ck_buyer_opportunity_signal_type"),
+        CheckConstraint("intent_tier IN ('A_HIGH','B_EMERGING','C_RESEARCH','REJECTED')", name="ck_buyer_opportunity_intent_tier"),
+        CheckConstraint("product_fit IN ('PURICA','PURISTA','BOLD','PRIMA','ULTRA_BLEND','MULTIPLE','UNKNOWN')", name="ck_buyer_opportunity_product_fit"),
+        CheckConstraint("identity_status IN ('UNVERIFIED','COMPANY_CONFIRMED','CONTACT_VERIFIED')", name="ck_buyer_opportunity_identity_status"),
+        CheckConstraint("contact_verification_status IN ('NOT_CHECKED','PUBLIC_BUSINESS_SOURCE','VERIFIED','INVALID')", name="ck_buyer_opportunity_contact_status"),
+        CheckConstraint("review_status IN ('NEW','NEEDS_REVIEW','VERIFIED','DISQUALIFIED','HANDED_TO_OPS')", name="ck_buyer_opportunity_review_status"),
+        CheckConstraint("outreach_status IN ('HOLD','NOT_APPROVED','APPROVED_BY_SEPARATE_PROCESS')", name="ck_buyer_opportunity_outreach_status"),
+        Index("idx_buyer_opportunities_tier", "intent_tier", "review_status", "intent_score"),
+        Index("idx_buyer_opportunities_location", "state", "city"),
+        Index("idx_buyer_opportunities_company", "company_normalized"),
+        Index("idx_buyer_opportunities_published", "evidence_published_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_name = Column(String, nullable=False)
+    company_normalized = Column(String, nullable=False)
+    business_type = Column(String)
+    city = Column(String)
+    state = Column(String)
+    country_code = Column(String, nullable=False, default="IN", server_default=text("'IN'"))
+    website = Column(String)
+    is_end_user = Column(Integer, nullable=False, default=1, server_default=text("1"))
+    opening_stage = Column(String, nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'"))
+    buying_signal_type = Column(String, nullable=False, default="OTHER", server_default=text("'OTHER'"))
+    buying_signal_strength = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    intent_score = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    intent_tier = Column(String, nullable=False, default="C_RESEARCH", server_default=text("'C_RESEARCH'"))
+    product_fit = Column(String, nullable=False, default="UNKNOWN", server_default=text("'UNKNOWN'"))
+    evidence_url = Column(Text, nullable=False)
+    evidence_title = Column(Text)
+    evidence_snippet = Column(Text)
+    evidence_published_at = Column(String)
+    evidence_collected_at = Column(String, nullable=False)
+    source_provider = Column(String, nullable=False, default="SERPER", server_default=text("'SERPER'"))
+    source_hash = Column(String, nullable=False, unique=True)
+    search_query = Column(Text)
+    identity_status = Column(String, nullable=False, default="UNVERIFIED", server_default=text("'UNVERIFIED'"))
+    contact_name = Column(String)
+    contact_email = Column(String)
+    contact_phone = Column(String)
+    contact_source_url = Column(Text)
+    contact_verification_status = Column(String, nullable=False, default="NOT_CHECKED", server_default=text("'NOT_CHECKED'"))
+    verification_notes = Column(Text)
+    review_status = Column(String, nullable=False, default="NEEDS_REVIEW", server_default=text("'NEEDS_REVIEW'"))
+    outreach_status = Column(String, nullable=False, default="HOLD", server_default=text("'HOLD'"))
+    score_breakdown_json = Column(Text)
+    raw_source_json = Column(Text)
+    created_at = Column(String, nullable=False, default=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at = Column(String, nullable=False, default=lambda: datetime.now(timezone.utc).isoformat(), onupdate=lambda: datetime.now(timezone.utc).isoformat())
+

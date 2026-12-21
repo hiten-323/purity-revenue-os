@@ -71,6 +71,7 @@ class CallResult(Base):
     city = Column(String(80), nullable=True, index=True)
     hour_bucket = Column(String(16), nullable=True)
     brief = Column(JSON, nullable=True)                            # what the agent was told
+    recording_path = Column(String(400), nullable=True)            # 22 Oct: local recording file
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

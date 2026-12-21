@@ -27,12 +27,26 @@ DIMENSIONS = ("business_type", "city", "hour_bucket", "language",
 LEARNABLE_CONFIDENCE = frozenset({"OBSERVED", "INFERRED", "HUMAN_CORRECTED"})
 
 
+def _cfg(key: str, default: str = "") -> str:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return os.environ.get(key, default)
+    try:
+        from dotenv import dotenv_values
+        from pathlib import Path
+        v = dotenv_values(Path(__file__).resolve().parents[3] / ".env").get(key)
+        if v is not None:
+            return v
+    except Exception:
+        pass
+    return os.getenv(key, default)
+
+
 def min_attempts() -> int:
-    return max(1, int(os.getenv("CALL_LESSON_MIN_ATTEMPTS", "30")))
+    return max(1, int(_cfg("CALL_LESSON_MIN_ATTEMPTS", "10")))
 
 
 def min_connected() -> int:
-    return max(1, int(os.getenv("CALL_LESSON_MIN_CONNECTED", "10")))
+    return max(1, int(_cfg("CALL_LESSON_MIN_CONNECTED", "5")))
 
 
 def _rate(wins: int, n: int, threshold: int) -> dict[str, Any]:

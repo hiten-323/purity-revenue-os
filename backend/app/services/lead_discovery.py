@@ -195,6 +195,12 @@ _MAPS_TYPE_MAP = [
     ("real_estate_agency", "corporate_office",   40, "Office — pantry consumption"),
     ("storage",         "wholesaler",            60, "Warehouse/distribution — bulk trade"),
     ("moving_company",  "facility_management",   40, "Logistics/facilities — possible distribution"),
+    # Human-readable Google Maps categories (Places UI / scraped type labels).
+    # These were missing, so a "Gift shop" or "Corporate gift supplier" never
+    # counted as verified buying-signal evidence.
+    ("gift shop",                "corporate_gifting", 70, "Gift shop — coffee hampers / corporate gifting"),
+    ("corporate gift supplier",  "corporate_gifting", 70, "Corporate gift supplier — coffee hampers"),
+    ("gift basket store",        "corporate_gifting", 70, "Gift basket store — coffee hampers"),
 ]
 
 # Name keywords are weaker evidence than Maps types but still real signal.
@@ -205,14 +211,11 @@ _NAME_HINTS = [
      "Hotel — breakfast and guest beverage service"),
     (("restaurant", "dhaba", "kitchen", "food", "caterer", "catering"), "restaurant", 70,
      "Food service business"),
-    # Generic labels (enterprises, agency, & co) are not a category. A name-only
-    # match on those stays unscored until Maps or the website confirms it, so
-    # "SODHI Enterprises" cannot outrank a real office pantry.
-    (("distributor", "distribution", "traders", "trading",
-      "sales corporation", "sales corp"),
-     "distributor", 75, "Distribution/trading business — resells FMCG"),
-    (("wholesale", "cash and carry"), "wholesaler", 75, "Wholesale trade — bulk buyer"),
-    (("supermarket", "super store", "mart", "bazaar"), "supermarket", 70,
+    (("fmcg distributor", "beverage distributor", "food distributor", "grocery distributor",
+      "fmcg wholesale", "packaged food", "beverage agency", "fmcg agency"),
+     "distributor", 75, "FMCG / Beverage Distribution business"),
+    (("wholesale cash and carry", "food wholesaler", "grocery wholesaler"), "wholesaler", 75, "Wholesale food/grocery trade"),
+    (("supermarket", "super store", "mart", "bazaar", "store"), "supermarket", 70,
      "Supermarket grocery retail"),
     (("kirana", "provision", "grocery", "hatti", "hattee", "karyana", "kiryana", "parchun"), "retail_kirana", 65,
      "Local retail shop (kirana/general store)"),
@@ -247,8 +250,16 @@ def _name_hit(keyword: str, name: str) -> bool:
     The left side is deliberately NOT anchored, because Indian retail names run
     the word together — "Bigmart" and "D-Mart" are both grocery, and requiring a
     boundary before "mart" would drop them.
+
+    "gift" is the exception: the whole-word pattern gifts?\b misses gift-prefixed
+    trade names (Gifttology, Giftsmith) and the gerund "gifting". Match gift /
+    gifts / gifting / gift-prefixed tokens, but not an interior substring
+    (Significant, Magnificent, regifting).
     """
-    return re.search(rf"{re.escape(keyword)}s?\b", name) is not None
+    hay = (name or "").lower()
+    if keyword == "gift":
+        return re.search(r"\bgift", hay) is not None
+    return re.search(rf"{re.escape(keyword)}s?\b", hay) is not None
 
 
 def classify_business(maps_types: list | None, company: str, fallback_segment: str = "",
@@ -266,6 +277,21 @@ def classify_business(maps_types: list | None, company: str, fallback_segment: s
     types = [str(t).lower() for t in (maps_types or [])]
     name = (company or "").lower()
     desc_clean = ((description or "") + " " + (website_content or "")).lower()
+
+    # 0. Negative Category Check (Disqualify Non-Coffee / Industrial / Fertilizer / Hardware businesses)
+    from app.services.category_classifier import is_disqualified_non_coffee
+    disq, disq_tag, disq_why = is_disqualified_non_coffee(company, description=desc_clean, maps_types=types)
+    if disq:
+        return {
+            "division": "non_coffee_retail",
+            "coffee_buying_score": 0,
+            "evidence": f"Disqualified non-coffee industry: {disq_why}",
+            "source": f"Negative Category Gate ({disq_tag})",
+            "confidence": 0.99,
+            "verified": True,
+            "disqualified": True,
+            "disqualify_reason": disq_why,
+        }
 
     # 1. Google Maps Types (Official Category Evidence)
     for key, division, score, why in _MAPS_TYPE_MAP:

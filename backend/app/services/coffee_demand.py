@@ -175,6 +175,23 @@ def score_lead(lead, db=None, fetch_website: bool = True) -> DemandScore:
     name = (getattr(lead, "company", "") or "").lower()
     site_text = ""
 
+    # ── Negative Category Check (Disqualify Non-Coffee / Industrial / Fertilizer / Hardware businesses) ──
+    from app.services.category_classifier import is_disqualified_non_coffee
+    disq, disq_tag, disq_why = is_disqualified_non_coffee(
+        getattr(lead, "company", ""),
+        address=getattr(lead, "address", ""),
+        maps_types=types
+    )
+    if disq:
+        out.score = 0
+        out.verdict = "REJECT"
+        out.signals.append({
+            "signal": "disqualified_non_coffee",
+            "weight": 0,
+            "evidence": f"Disqualified non-coffee industry: {disq_why} ({disq_tag})"
+        })
+        return out
+
     # ── Tender (+50) — strongest signal: a published intent to buy ──
     if db is not None:
         t = _matching_tender(db, lead)

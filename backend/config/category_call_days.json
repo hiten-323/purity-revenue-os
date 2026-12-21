@@ -1,0 +1,97 @@
+{
+  "_doc": "Category-day cold calling (app/services/cold_retry_policy.py). Updated 7 Dec 2026 17:02 IST: Mon AND Sat are distributor/wholesaler new-lead days. Tue retail, Wed HoReCa including caf\u00e9s and bakeries, Thu offices/corporate gifting AND institutions (schools, colleges, hospitals), Fri exports. Sunday is follow-up only (no new/cold dials; retries and requested callbacks 11:00-18:00 IST). callback_overrides_category_day remains true.",
+  "_held_note": "facility_management / manufacturing remain held until Hiten assigns a day; institutional_buyer / hospital / school / college / bakery / corporate_office / office_pantry are assigned to saturday_focus. corporate and corporate_gifting stay on Thu (gifting/office pantry day minus site offices).",
+  "days": {
+    "distributor": [
+      "Mon",
+      "Sat"
+    ],
+    "retail_chains": "Tue",
+    "horeca": "Wed",
+    "offices_gifting": "Thu",
+    "exports": "Fri"
+  },
+  "categories": {
+    "distributor": [
+      "distributor",
+      "wholesaler",
+      "wholesale",
+      "stockist",
+      "super_stockist",
+      "cash_and_carry",
+      "wholesaler_agglo"
+    ],
+    "retail_chains": [
+      "supermarket",
+      "supermart",
+      "hypermarket",
+      "modern_trade",
+      "grocery_chain",
+      "retail_chain",
+      "retail_kirana",
+      "kirana_store",
+      "grocery",
+      "retail"
+    ],
+    "horeca": [
+      "hotel",
+      "resort",
+      "guest_house",
+      "hotel_canteen",
+      "restaurant",
+      "bistro",
+      "dhaba",
+      "caterer",
+      "catering",
+      "catering_contractor",
+      "event_catering",
+      "banquet",
+      "banquet_hall",
+      "horeca",
+      "cafe",
+      "coffee_shop",
+      "bakery"
+    ],
+    "offices_gifting": [
+      "corporate_gifting",
+      "gifting",
+      "hamper",
+      "festive_gifting",
+      "gift",
+      "corporate",
+      "institutional_buyer",
+      "institution",
+      "institutions",
+      "school",
+      "college",
+      "university",
+      "institute",
+      "coaching",
+      "clinic",
+      "hospital",
+      "healthcare",
+      "corporate_office",
+      "office_pantry"
+    ],
+    "exports": [
+      "export",
+      "exporter",
+      "exporters",
+      "export_importer",
+      "importer"
+    ]
+  },
+  "held": [
+    "facility_management",
+    "manufacturing"
+  ],
+  "overrides": {},
+  "unreachable_count_mode": "category_days",
+  "unreachable_after": 2,
+  "callback_overrides_category_day": true,
+  "_cafe_note": "2 Dec 2026 11:57 AM IST (Hiten t374u): cafe / coffee_shop moved from saturday_focus to horeca (Wed) - instant-coffee cafes (cold coffee, shakes, quick-service) are HoReCa targets. Bean/espresso-only specialty roasters/brew bars are HELD by name in app/services/cold_retry_policy.py (is_bean_only_cafe), never cold-dialled or auto-emailed. Rollback: /opt/purity-revenue-os/backups/funnel-fixes-20261202/rollback.sh",
+  "tod_max_unanswered_attempts": 6,
+  "tod_retry_days": "calling_days",
+  "_tod_note": "2 Dec 2026 12:43 PM IST (Hiten t378u): time-of-day retry rotation for strictly-unanswered cold leads (every rang attempt NO_ANSWER/BUSY/VOICEMAIL/RING_TIMEOUT): buckets morning 09:30-12:30, afternoon 12:30-16:00, evening 16:00-19:00 IST; each retry in a different bucket than the previous attempt and in a least-tried bucket; max 2/lead/IST day; >=45 min floor (the 180-min cold gap still applies); max tod_max_unanswered_attempts (<=6) per number, then UNREACHABLE -> next stored number -> needs_enrichment. tod_retry_days: calling_days = retries on any Mon-Sat (today's category and fresh leads sort first inside each radius ring), category_day = only the category day. Replaces 3-in-30 only for these leads; answered/hung-up/definite leads keep every old rule. Kill switch: AI_CALL_TOD_RETRY_ROTATION=0. Rollback: /opt/purity-revenue-os/backups/tod-retry-20261202/rollback.sh",
+  "_saturday_note": "7 Dec 2026 17:02 IST: saturday_focus keys were reassigned \u2014 institutions (schools/colleges/hospitals/clinics) and corporate_office/office_pantry to Thursday (offices_gifting); caf\u00e9s and bakeries to Wednesday (horeca). Saturday new leads stay distributors/wholesalers."
+}

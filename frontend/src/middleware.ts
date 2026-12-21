@@ -35,6 +35,17 @@ import { NextResponse, type NextRequest } from "next/server";
  * (Cloudflare Access, or equivalent), configured at the edge rather than here.
  */
 export function middleware(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+
+  // External client status endpoints authenticate directly; do not inject internal admin secret
+  if (
+    path.startsWith("/api/v1/outreach/status") ||
+    path.startsWith("/api/v1/outreach-status") ||
+    path.startsWith("/api/v1/outreach-intelligence/status")
+  ) {
+    return NextResponse.next();
+  }
+
   const secret = process.env.API_ADMIN_SECRET ?? "";
 
   if (!secret) {

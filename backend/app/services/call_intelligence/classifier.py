@@ -184,7 +184,13 @@ def classify_call(*, fsm_key: str | None = None,
         connected = True
 
     # Gap-filling from the caller's own words.
-    hung_up_connected = connected and (outcome in {"FAILED", "UNKNOWN"})
+    hung_up_connected = connected and (outcome in {"FAILED", "UNKNOWN", "CALLEE_HUNGUP"})
+    # 22 Oct: connected but undecided -> CALLEE_HUNGUP (<=3 turns, 0-1 caller turns)
+    # or INCOMPLETE (4+ turns, founder review) instead of UNKNOWN.
+    _nt, _nu = len(norm), len(user_turns)
+    _undecided = ("CALLEE_HUNGUP" if (norm and _nt <= 3 and _nu <= 1)
+                  else "INCOMPLETE" if (norm and _nt >= 4) else
+                  ("CALLEE_HUNGUP" if key == "CALLEE_HUNGUP" else "UNKNOWN"))
     if hung_up_connected and blob.strip():
         for cand in ("DO_NOT_CALL", "WRONG_PERSON", "NOT_INTERESTED",
                      "SAMPLE_REQUESTED", "CATALOGUE_REQUESTED",
@@ -196,9 +202,11 @@ def classify_call(*, fsm_key: str | None = None,
                 evidence["matched"] = hit
                 break
         else:
-            outcome, confidence = "UNKNOWN", "LOW_CONFIDENCE"
+            outcome, confidence = _undecided, ("OBSERVED" if _undecided == "CALLEE_HUNGUP" else "LOW_CONFIDENCE")
+            evidence["rules"].append(f"undecided:{_undecided}")
     elif hung_up_connected:
-        outcome = "UNKNOWN"
+        outcome = _undecided
+        evidence["rules"].append(f"undecided:{_undecided}")
         confidence = "INFERRED" if "summary:session_closed_after_answer" in evidence["rules"] else "LOW_CONFIDENCE"
     elif outcome == "INTERESTED" and user_text:
         for cand in ("SAMPLE_REQUESTED", "CATALOGUE_REQUESTED"):

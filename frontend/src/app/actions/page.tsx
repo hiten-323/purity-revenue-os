@@ -236,10 +236,10 @@ export default function ApprovalInboxPage() {
           closing: '"Toh kya hum is hafte ek choti meeting ya call schedule kar sakte hain?"'
         },
         strategy: {
-          objective: "Book distributor sample evaluation meeting",
+          objective: "Book distributor rate-card meeting",
           objection: "Already selling Nescafe/Bru and happy with them.",
-          recommendation: "Highlight the domestic terms (25% trade + 5% cash on MRP, up to 30%), glass jars, and that Ultra Blend is 80% Arabica / 20% chicory — never called pure.",
-          metric: "Meeting booked & sample kit approved"
+          recommendation: "Highlight the domestic terms (25% trade + 5% cash discount on MRP, up to 30%), factory rates, glass jars, and product-accurate formulations. Ultra Blend is 80% coffee / 20% chicory and must never be called pure.",
+          metric: "Meeting booked and starter pack approved"
         }
       };
     });
@@ -312,7 +312,7 @@ export default function ApprovalInboxPage() {
             { id: "ai_calls", label: "AI Calls (11)" },
             { id: "founder_calls", label: "Founder Calls (7)" },
             { id: "meetings", label: "Meetings (3)" },
-            { id: "samples", label: "Samples (4)" },
+            { id: "samples", label: "Starter packs (4)" },
             { id: "proposals", label: "Proposals (3)" },
             { id: "government", label: `Government (${govTenders.length})` },
             { id: "collections", label: "Collections (5)" },
@@ -368,7 +368,7 @@ export default function ApprovalInboxPage() {
                 { id: "whatsapp", title: "WhatsApp Campaigns", count: chanCount("whatsapp"), value: chanValue("whatsapp"), color: "border-green-500/20 bg-green-500/5 hover:border-green-500/40 text-green-400" },
                 { id: "ai_calls", title: "AI Calling Campaigns", count: chanCount("ai_call"), value: chanValue("ai_call"), color: "border-purple-500/20 bg-purple-500/5 hover:border-purple-500/40 text-purple-400" },
                 { id: "founder_calls", title: "Founder Calls", count: chanCount("founder_call"), value: chanValue("founder_call"), color: "border-orange-500/20 bg-orange-500/5 hover:border-orange-500/40 text-orange-400" },
-                { id: "samples", title: "Samples", count: chanCount("sample"), value: chanValue("sample"), color: "border-amber-500/20 bg-amber-500/5 hover:border-amber-500/40 text-amber-400" },
+                { id: "samples", title: "Starter packs", count: chanCount("sample"), value: chanValue("sample"), color: "border-amber-500/20 bg-amber-500/5 hover:border-amber-500/40 text-amber-400" },
                 { id: "proposals", title: "Proposals", count: chanCount("proposal"), value: chanValue("proposal"), color: "border-pink-500/20 bg-pink-500/5 hover:border-pink-500/40 text-pink-400" },
                 { id: "government", title: "Government Tender Submissions", count: govTenders.length, value: govTenders.length ? rs(govTenders.reduce((s, t) => s + (t.estimated_value || 0), 0)) : "—", color: "border-cyan-500/20 bg-cyan-500/5 hover:border-cyan-500/40 text-cyan-400" },
               ].map(action => (
@@ -708,13 +708,13 @@ export default function ApprovalInboxPage() {
 
         {activeTab === "samples" && (
           <div className="space-y-4">
-            <h2 className="text-base font-black text-gray-200">Wholesale Sample Requests</h2>
+            <h2 className="text-base font-black text-gray-200">Wholesale Starter Pack Requests</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {(inbox?.leads || []).slice(0, 4).map((lead, idx) => (
                 <div key={idx} className="bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-3">
                   <div>
                     <h3 className="text-xs font-black text-gray-100">{lead.company}</h3>
-                    <p className="text-[10px] text-gray-500">Punjab Region · Sample Request</p>
+                    <p className="text-[10px] text-gray-500">Punjab Region · Starter Pack Request</p>
                     <div className="bg-gray-950 p-2 rounded text-[10px] mt-2 space-y-1">
                       <p><span className="text-gray-500">Requested SKU:</span> <span className="text-gray-300 font-bold">100 gm Jar Premium Freeze Dried</span></p>
                       <p><span className="text-gray-500">Est Value:</span> <span className="text-emerald-400 font-bold">{(lead.estimated_value ? rs(lead.estimated_value) : "—")}</span></p>
@@ -722,13 +722,13 @@ export default function ApprovalInboxPage() {
                   </div>
                   <div className="flex gap-2">
                     <button
-                      onClick={() => showToast("Sample request rejected.")}
+                      onClick={() => showToast("Starter pack request rejected.")}
                       className="bg-red-500/10 border border-red-500/30 text-red-400 hover:bg-red-500/20 text-xs font-bold py-2 rounded-lg flex-1"
                     >
                       Reject
                     </button>
                     <button
-                      onClick={() => showToast("Sample kit shipment approved!")}
+                      onClick={() => showToast("Starter pack shipment approved!")}
                       className="bg-emerald-500 hover:bg-emerald-400 text-gray-950 text-xs font-black py-2 rounded-lg flex-1"
                     >
                       Approve Shipment

@@ -8,7 +8,30 @@ ENABLE_EXPERIMENTAL_FEATURES = False
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.models.models import B2BLead
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _as_utc_naive(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _ist_day_start_utc_naive(now_utc: datetime | None = None) -> datetime:
+    """Return the start of the current Asia/Kolkata business day in UTC-naive form."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None:
+        now = now.replace(tzinfo=timezone.utc)
+    ist = now.astimezone(ZoneInfo("Asia/Kolkata"))
+    return ist.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+
 
 # The only action types generate_actions creates -- and therefore the only
 # ones it may delete. test_generate_actions_preserves_call_commitments pins
@@ -19,9 +42,14 @@ GENERATED_ACTION_TYPES = ("CALL_LEAD", "FOLLOWUP_SAMPLE", "SEND_PROPOSAL",
 class CRMTrackerService:
     @staticmethod
     def recalculate_lead_score_and_action(lead: B2BLead) -> None:
+        # 28 Nov 2026: a brand-new B2BLead is scored BEFORE it is flushed, so SQLAlchemy column defaults have not run and the
+        # counters are None -> TypeError on `lead.email_opens > 0` (the 6 PM lead hunt had to insert 3072-3079 directly). Default to 0.
+        for _f in ("email_opens", "email_clicks", "email_sequence_stage"):
+            if getattr(lead, _f, None) is None:
+                setattr(lead, _f, 0)
         # Initialize stage_entered_date if not present
         if not lead.stage_entered_date:
-            lead.stage_entered_date = lead.last_updated or datetime.utcnow()
+            lead.stage_entered_date = lead.last_updated or _utc_now_naive()
 
         # 1. Intent Score (max 100)
         intent_points = 0
@@ -121,7 +149,7 @@ class CRMTrackerService:
 
         # Default probability if not set or 0
         _STAGE_PROB = {
-            "DISCOVERED": 0.05, "QUALIFIED": 0.10, "EMAIL_SENT": 0.12,
+            "DISCOVERED": 0.05, "VALIDATED": 0.05, "QUALIFIED": 0.10, "EMAIL_SENT": 0.12,
             "REPLIED": 0.25, "MEETING_BOOKED": 0.40, "MEETING_COMPLETED": 0.55,
             "SAMPLE_SENT": 0.60, "FEEDBACK_PENDING": 0.60, "FEEDBACK_RECEIVED": 0.65,
             "PROPOSAL_SENT": 0.70, "ORDER_WON": 1.00, "ONBOARDED": 1.00,
@@ -163,19 +191,19 @@ class CRMTrackerService:
             action_reason = "Prospect replied to email outreach. Schedule introductory call."
         elif lead.status == "MEETING_BOOKED":
             next_action = "Conduct B2B Meeting"
-            action_reason = "Zoom introductory call scheduled. Prepare Purica/Purista samples pitch."
+            action_reason = "Zoom introductory call scheduled. Prepare Variety Box starter pack (Rs 877) pitch."
         elif lead.status == "MEETING_COMPLETED":
-            next_action = "Dispatch Sample Kit"
-            action_reason = "Meeting complete. Send custom sample kit (Purica/Purista) for tasting."
+            next_action = "Offer Variety Box Starter Pack"
+            action_reason = "Meeting complete. Offer Variety Box starter pack (Rs 877) and commercial terms."
         elif lead.status == "SAMPLE_SENT":
-            next_action = "Track Delivery"
-            action_reason = "Sample kit dispatched. Monitor Zoho shipping/consignment details."
+            next_action = "Track Starter Pack Delivery"
+            action_reason = "Variety Box starter pack dispatched. Monitor Zoho shipping/consignment details."
         elif lead.status == "DELIVERED":
-            next_action = "Request Feedback"
-            action_reason = "Sample kit delivered. Contact recipient to schedule tasting call."
+            next_action = "Request Product Feedback"
+            action_reason = "Variety Box starter pack delivered. Contact recipient to follow up."
         elif lead.status == "FEEDBACK_PENDING":
-            next_action = "Collect Taste Feedback"
-            action_reason = "Tasting kit in hand. Record taste, aroma, and packaging scores."
+            next_action = "Collect Product Feedback"
+            action_reason = "Variety Box starter pack (Rs 877) delivered. Record taste, aroma, and packaging feedback."
         elif lead.status == "FEEDBACK_RECEIVED":
             next_action = "Generate Wholesale Proposal"
             action_reason = f"Feedback scores ready (Taste: {lead.sample_taste or 8}/10). Draft custom commercial contract."
@@ -300,7 +328,7 @@ class CRMTrackerService:
                 proposal_suggested_margin=float(data.get("proposal_suggested_margin", 0.0)),
                 proposal_discount_percent=float(data.get("proposal_discount_percent", 0.0))
             )
-            lead.last_updated = datetime.utcnow()
+            lead.last_updated = _utc_now_naive()
             CRMTrackerService.recalculate_lead_score_and_action(lead)
             db.add(lead)
         else:
@@ -336,7 +364,7 @@ class CRMTrackerService:
             if "proposal_discount_percent" in data: lead.proposal_discount_percent = float(data["proposal_discount_percent"])
             if "proposal_recommended_margin" in data: lead.proposal_recommended_margin = float(data["proposal_recommended_margin"])
             if "proposal_text" in data: lead.proposal_text = data["proposal_text"]
-            lead.last_updated = datetime.utcnow()
+            lead.last_updated = _utc_now_naive()
             CRMTrackerService.recalculate_lead_score_and_action(lead)
             
         db.commit()
@@ -353,12 +381,12 @@ class CRMTrackerService:
         status_upper = status.upper()
         if lead.status != status_upper:
             lead.status = status_upper
-            lead.stage_entered_date = datetime.utcnow()
+            lead.stage_entered_date = _utc_now_naive()
             
         if notes:
             lead.qualification_notes = notes
         CRMTrackerService.recalculate_lead_score_and_action(lead)
-        lead.last_updated = datetime.utcnow()
+        lead.last_updated = _utc_now_naive()
         db.commit()
         db.refresh(lead)
         return lead
@@ -398,7 +426,7 @@ class CRMTrackerService:
         
         # Win probability
         _STAGE_PROB = {
-            "DISCOVERED": 0.05, "QUALIFIED": 0.10, "EMAIL_SENT": 0.12,
+            "DISCOVERED": 0.05, "VALIDATED": 0.05, "QUALIFIED": 0.10, "EMAIL_SENT": 0.12,
             "REPLIED": 0.25, "MEETING_BOOKED": 0.40, "MEETING_COMPLETED": 0.55,
             "SAMPLE_SENT": 0.60, "FEEDBACK_PENDING": 0.60, "FEEDBACK_RECEIVED": 0.65,
             "PROPOSAL_SENT": 0.70, "ORDER_WON": 1.00, "ONBOARDED": 1.00,
@@ -417,7 +445,7 @@ class CRMTrackerService:
 
         # 1. Engagement Factor
         engagement_factor = 1.0
-        if lead.email_opens > 0:
+        if (lead.email_opens or 0) > 0:
             engagement_factor *= 1.05
         status_upper = (lead.status or "DISCOVERED").upper()
         if status_upper not in ("DISCOVERED", "QUALIFIED", "EMAIL_SENT"):
@@ -535,15 +563,15 @@ class CRMTrackerService:
         # Days in stage / Stuck / Activity
         days_in_stage = 0
         if lead.stage_entered_date:
-            days_in_stage = (datetime.utcnow() - lead.stage_entered_date).days
+            days_in_stage = (_utc_now_naive() - _as_utc_naive(lead.stage_entered_date)).days
         else:
             if lead.last_updated:
-                days_in_stage = (datetime.utcnow() - lead.last_updated).days
+                days_in_stage = (_utc_now_naive() - _as_utc_naive(lead.last_updated)).days
         days_in_stage = max(0, days_in_stage)
         
         days_since_activity = 0
         if lead.last_updated:
-            days_since_activity = (datetime.utcnow() - lead.last_updated).days
+            days_since_activity = (_utc_now_naive() - _as_utc_naive(lead.last_updated)).days
         days_since_activity = max(0, days_since_activity)
         
         # Velocity Score
@@ -732,6 +760,40 @@ class CRMTrackerService:
         }
 
     @staticmethod
+    def dead_lead_ids(db: Session, metrics=None) -> set:
+        """Read-only: ids the dead-lead purge would set DORMANT."""
+        metrics = metrics or CRMTrackerService.get_financial_metrics
+        out = set()
+        for l in db.query(B2BLead).all():
+            if l.status in ("COLD", "DORMANT", "ARCHIVED"):
+                continue
+            days_since = metrics(l)["days_since_activity"]
+            st = (l.status or "").upper()
+            if ((st == "EMAIL_SENT" and l.email_opens == 0 and days_since >= 30)
+                    or (st == "SAMPLE_SENT" and days_since >= 45)
+                    or (st == "MEETING_COMPLETED" and days_since >= 30)):
+                out.add(l.id)
+        return out
+
+    @staticmethod
+    def purge_dead_leads(db: Session) -> int:
+        """Worker job: set dead leads DORMANT in one short, retried commit."""
+        from app.database.database import run_with_retry
+        ids = CRMTrackerService.dead_lead_ids(db)
+        if not ids:
+            return 0
+
+        def _apply():
+            n = 0
+            for l in db.query(B2BLead).filter(B2BLead.id.in_(list(ids))).all():
+                if l.status not in ("COLD", "DORMANT", "ARCHIVED"):
+                    l.status = "DORMANT"
+                    n += 1
+            return n
+
+        return run_with_retry(db, _apply)
+
+    @staticmethod
     def get_kpis(db: Session) -> dict:
         from datetime import datetime, timedelta
 
@@ -741,27 +803,18 @@ class CRMTrackerService:
                 metrics_cache[lead.id] = CRMTrackerService.get_financial_metrics(lead)
             return metrics_cache[lead.id]
 
-        # --- Dead Lead Auto-Purge execution ---
+        # fix4: the dead-lead purge no longer writes on this GET path (it
+        # held the DB write lock on every dashboard load). It now runs in the
+        # worker (CRMTrackerService.purge_dead_leads). Here we only compute
+        # which leads it WOULD retire and exclude them, read-only.
+        _would_purge = CRMTrackerService.dead_lead_ids(db, get_cached_metrics)
         all_leads = db.query(B2BLead).all()
-        now = datetime.utcnow()
-        for l in all_leads:
-            if l.status not in ("COLD", "DORMANT", "ARCHIVED"):
-                f_m = get_cached_metrics(l)
-                days_since = f_m["days_since_activity"]
-                st_upper = (l.status or "").upper()
-                if st_upper == "EMAIL_SENT" and l.email_opens == 0 and days_since >= 30:
-                    l.status = "DORMANT"
-                    metrics_cache.pop(l.id, None)
-                elif st_upper == "SAMPLE_SENT" and days_since >= 45: # sample feedback pending
-                    l.status = "DORMANT"
-                    metrics_cache.pop(l.id, None)
-                elif st_upper == "MEETING_COMPLETED" and days_since >= 30: # no proposal sent
-                    l.status = "DORMANT"
-                    metrics_cache.pop(l.id, None)
-        db.commit()
+        now = _utc_now_naive()
+        today_start_utc = _ist_day_start_utc_naive()
 
         # Re-fetch active leads (excluding COLD, DORMANT, ARCHIVED)
         active_leads = db.query(B2BLead).filter(B2BLead.status.notin_(["COLD", "DORMANT", "ARCHIVED"])).all()
+        active_leads = [l for l in active_leads if l.id not in _would_purge]
         won_leads = db.query(B2BLead).filter(B2BLead.status.in_(["ORDER_WON", "ONBOARDED", "ACCOUNT_GROWTH"])).all()
 
         # Revenue Generated (Won) Today / Week / Month
@@ -771,8 +824,9 @@ class CRMTrackerService:
         for wl in won_leads:
             val = wl.estimated_value or 0.0
             updated = wl.last_updated or now
-            delta = (now - updated).days
-            if delta <= 0:
+            updated_utc = _as_utc_naive(updated)
+            delta = (now - updated_utc).days
+            if updated_utc >= today_start_utc:
                 today_rev += val
             if delta <= 7:
                 week_rev += val
@@ -902,7 +956,7 @@ class CRMTrackerService:
         # Revenue Leakage
         leakage_categories = {
             "proposal_stalled": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Proposal Sent > 14 Days"},
-            "sample_no_feedback": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Sample Sent No Feedback"},
+            "sample_no_feedback": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Starter Pack Sent No Feedback"},
             "meeting_no_proposal": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Meeting Completed No Proposal"},
             "tender_no_approval": {"count": 0, "revenue": 0.0, "margin": 0.0, "label": "Tender Waiting Approval"}
         }
@@ -1174,7 +1228,7 @@ class CRMTrackerService:
             
             days_since_purchase = 28
             if l.last_updated:
-                days_since_purchase = (datetime.utcnow() - l.last_updated).days
+                days_since_purchase = (_utc_now_naive() - _as_utc_naive(l.last_updated)).days
                 
             runout_days = max(0, int(round((bought_kg / monthly_kg) * 30 - days_since_purchase)))
             
@@ -1487,7 +1541,7 @@ class CRMTrackerService:
             elif action_type == "SEND_PROPOSAL":
                 due_days = 3
                 
-            due_date = datetime.utcnow() + timedelta(days=due_days)
+            due_date = _utc_now_naive() + timedelta(days=due_days)
             
             actions_to_score.append({
                 "lead_id": lead.id,

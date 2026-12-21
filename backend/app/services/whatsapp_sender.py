@@ -25,6 +25,7 @@ Business-initiated messages must use an approved template; AiSensy's campaign AP
 maps a campaign -> template. Inside the 24h window free-form text is allowed.
 """
 from __future__ import annotations
+from app.services.utm import apply_utm_campaign_to_text
 
 import os
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ import httpx
 # and a constant here is what let a second transport appear.
 
 # Consent values we treat as a real opt-in.
-CONSENT_OK = {"EXPLICIT", "OPTED_IN"}
+CONSENT_OK = {"EXPLICIT", "OPTED_IN", "NO_OBJECTION"}  # 7 Dec 2026 (Hiten 2:35/2:43 PM IST): NO_OBJECTION = AI_CALL_NO_OBJECTION
 
 # Statuses reached after the lead replied to us on SOME channel. Read only by
 # in_service_window(). A reply is not WhatsApp consent -- see consent_check.
@@ -50,9 +51,9 @@ SERVICE_WINDOW_HOURS = 24
 
 @dataclass
 class WaResult:
-    # `sent` means AiSensy accepted the request. It does NOT mean the recipient
-    # received/read it; those facts must come from provider status callbacks.
-    status: str                      # sent | blocked | failed | unknown | not_configured
+    # `sent` is provider acceptance for AiSensy; Klaviyo uses queued_to_klaviyo.
+    # Neither means delivered/read without a provider delivery callback.
+    status: str                      # sent | queued_to_klaviyo | blocked | failed | unknown | not_configured
     reason: str = ""
     message_id: str = ""
     response: str = ""
@@ -60,9 +61,19 @@ class WaResult:
     delivery_confirmed: bool = False
 
 
+def provider() -> str:
+    """Which transport: 'aisensy' (legacy, AISENSY_ENABLED stays 0) or
+    'klaviyo' (28 Oct founder decision). Default stays aisensy so nothing
+    changes until WHATSAPP_PROVIDER=klaviyo is set deliberately."""
+    return (os.getenv("WHATSAPP_PROVIDER", "klaviyo") or "klaviyo").strip().lower()
+
+
 def is_configured() -> bool:
     # Asks the one transport rather than looking for a provider key of its
     # own — two answers to "can we send" is how three transports happened.
+    if provider() == "klaviyo":
+        from app.services import whatsapp_klaviyo
+        return whatsapp_klaviyo.config_status()[0]
     from app.services import whatsapp_aisensy as transport
     return transport.config_status()[0]
 
@@ -77,6 +88,9 @@ def consent_check(lead) -> tuple[bool, str]:
     status = (getattr(lead, "consent_status", None) or "UNKNOWN").upper()
     if getattr(lead, "do_not_call", False):
         return False, "lead is on do-not-contact"
+    from app.services.supplier_guard import is_supplier as _is_sup
+    if _is_sup(lead)[0]:
+        return False, "supplier/vendor"
     if status == "REVOKED":
         return False, "WhatsApp consent was revoked — the business asked us to stop"
     if status in CONSENT_OK:
@@ -179,7 +193,8 @@ def recent_send(db, lead, minutes: int = DUPLICATE_WINDOW_MINUTES) -> bool:
 
 def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
                   template_params: Optional[list[str]] = None,
-                  timeout: float = 20.0, db=None) -> WaResult:
+                  timeout: float = 20.0, db=None,
+                  approved_draft_id: Optional[str] = None) -> WaResult:
     """
     The single WhatsApp send path. Consent first, then the one transport.
 
@@ -202,9 +217,15 @@ def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
     A successful response means PROVIDER_ACCEPTED only. Delivery and read must
     be established from webhooks, never inferred from the send call.
     """
+    message = apply_utm_campaign_to_text(message or "")
     allowed, reason = consent_check(lead)
     if not allowed:
         return WaResult(status="blocked", reason=reason)
+    from app.services import business_hours
+    if not business_hours.is_open():
+        return WaResult(status="blocked", reason="outside business hours — WhatsApp dispatch blocked")
+    if provider() == "klaviyo":
+        return _send_via_klaviyo(lead, db, approved_draft_id, timeout)
     # AiSensy takes no idempotency key, so a repeat is refused before it can
     # reach the provider. Callers pass db; without it there is no ledger to read.
     if db is not None and recent_send(db, lead):
@@ -213,6 +234,14 @@ def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
             f"{DUPLICATE_WINDOW_MINUTES} minutes — not sending a duplicate"))
 
     from app.services import whatsapp_aisensy as transport
+    from app.services.outbound_cohort import whatsapp_refusal
+    refused = whatsapp_refusal(lead, db)
+    if refused:
+        return WaResult(status="blocked", reason=refused)
+    from app.services.gate1_holds import evidence_refusal
+    held = evidence_refusal(lead, db)
+    if held:
+        return WaResult(status="blocked", reason=held)
 
     phone = getattr(lead, "whatsapp_number", None) or getattr(lead, "phone", "") or ""
     # WHATSAPP_TEMPLATE names a LIVE AiSensy API campaign, which is itself a
@@ -226,7 +255,7 @@ def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
     ]
 
     result = transport.send_template(phone, template, params=params,
-                                     timeout=timeout)
+                                     timeout=timeout, lead=lead, db=db)
     if result.status == "unknown" and db is not None:
         # Possibly delivered. Recorded so the duplicate guard treats it as a
         # send; the founder reconciles it against the AiSensy log.
@@ -244,3 +273,102 @@ def send_whatsapp(lead, message: str, campaign_name: Optional[str] = None,
         provider_accepted=result.provider_accepted,
         delivery_confirmed=result.delivery_confirmed,
     )
+
+
+def _send_via_klaviyo(lead, db, approved_draft_id, timeout) -> WaResult:
+    """Klaviyo-as-BSP path (28 Oct). Needs: a founder-approved draft for THIS
+    lead, the pacer's eligibility + free slot, and the one-at-a-time lock.
+    Klaviyo then sends the approved template from its live flow. AiSensy is
+    never touched on this path."""
+    from app.services import whatsapp_drafts, whatsapp_klaviyo, whatsapp_pacer as pacer
+    ok, why = whatsapp_klaviyo.config_status()
+    if not ok:
+        return WaResult(status="not_configured", reason=why)
+    from app.services.outbound_cohort import whatsapp_refusal
+    refused = whatsapp_refusal(lead, db)
+    if refused:
+        return WaResult(status="blocked", reason=refused)
+    if db is None:
+        return WaResult(status="blocked", reason="no db session — the pacer cannot check the ledger")
+    draft = whatsapp_drafts.approved_for(approved_draft_id, lead.id)
+    if not draft:
+        return WaResult(status="blocked", reason="no founder-approved draft for this lead")
+    ok, why = pacer.eligible(db, lead)
+    if not ok:
+        return WaResult(status="blocked", reason=why)
+    # 29 Oct: the consent must be one recorded on an AI call (time + call id);
+    # emit() subscribes the Klaviyo profile from it and sends only once subscribed.
+    consent, why = whatsapp_klaviyo.call_consent(db, lead)
+    if consent is None:
+        return WaResult(status="blocked", reason=f"no usable AI-call consent record: {why}")
+    from app.services.gate1_holds import evidence_refusal
+    held = evidence_refusal(lead, db)
+    if held:
+        return WaResult(status="blocked", reason=held)
+    try:
+        with pacer.OneAtATime():
+            ok, why = pacer.slot_free(db)
+            if not ok:
+                return WaResult(status="blocked", reason=why)
+            res = whatsapp_klaviyo.emit(lead, approved_draft_id, draft.get("template_key") or "",
+                                        draft.get("params") or {}, timeout=timeout,
+                                        consent=consent)
+            if res.status in ("queued_to_klaviyo", "failed") and res.message_id:
+                # The active emit() path must have the same local send ledger as
+                # the single-recipient transport. Klaviyo events are timestamped
+                # before this response, so the reconciler allows a narrow -5m race.
+                from app.models.models import OutboundWhatsApp, WorkflowEvent
+                existing_row = db.query(OutboundWhatsApp).filter(
+                    OutboundWhatsApp.whatsapp_message_id == res.message_id
+                ).first()
+                if existing_row is None:
+                    now = datetime.utcnow()
+                    definitive_4xx = (
+                        res.status == "failed"
+                        and res.reason.startswith("HTTP 4")
+                        and not res.reason.startswith("HTTP 429")
+                    )
+                    ledger_status = "FAILED" if definitive_4xx else "QUEUED_TO_KLAVIYO"
+                    db.add(OutboundWhatsApp(
+                        lead_id=lead.id,
+                        recipient=whatsapp_klaviyo.e164_in(getattr(lead, "consent_phone", None) or getattr(lead, "whatsapp_number", None) or ""),
+                        message=draft.get("template_key") or "",
+                        whatsapp_message_id=res.message_id,
+                        status=ledger_status,
+                        whatsapp_response=__import__("json").dumps({
+                            "provider": "klaviyo",
+                            "send_ref": res.message_id,
+                            "lead_id": lead.id,
+                            "draft_id": approved_draft_id,
+                            "template_key": draft.get("template_key"),
+                            "provider_accepted": bool(res.provider_accepted),
+                            "delivery_confirmed": False,
+                            "send_state": res.status,
+                            "reason": (res.reason or "")[:200],
+                        }),
+                        created_at=now,
+                        queued_at=now,
+                        failed_at=now if definitive_4xx else None,
+                    ))
+                    db.flush()
+                # 'failed' may still have reached Klaviyo; recorded so the gap,
+                # the hourly cap and the 7-day rule count it. Never auto-retried.
+                db.add(WorkflowEvent(
+                    lead_id=lead.id,
+                    event_type=("WHATSAPP_QUEUED_TO_KLAVIYO" if res.status == "queued_to_klaviyo"
+                                else "WHATSAPP_SEND_UNCONFIRMED"),
+                    actor="SYSTEM", channel="whatsapp",
+                    payload={"to": pacer.mask(getattr(lead, "consent_phone", "")),
+                             "provider": "klaviyo", "draft_id": approved_draft_id,
+                             "template_key": draft.get("template_key"),
+                             "unique_id": res.message_id, "reason": res.reason[:200]},
+                    occurred_at=datetime.utcnow()))
+                db.commit()
+                whatsapp_drafts.mark_sent(approved_draft_id, res.message_id)
+            # Klaviyo 202 means the event was accepted, not that WhatsApp was
+            # sent/delivered. Preserve the explicit queued state end-to-end.
+            return WaResult(status=res.status, reason=res.reason, message_id=res.message_id,
+                            provider_accepted=res.provider_accepted,
+                            delivery_confirmed=res.delivery_confirmed)
+    except BlockingIOError:
+        return WaResult(status="blocked", reason="another WhatsApp send is in progress")

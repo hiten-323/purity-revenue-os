@@ -1,5 +1,5 @@
 """
-Contact Trust Engine V2 — promotion, demotion, expiry, revalidation.
+Contact Trust Engine V2 â€” promotion, demotion, expiry, revalidation.
 
 The V1 sweep only ever demoted. It re-checked anything claiming to be sendable
 and purged what failed, and nothing ever moved an address the other way. The
@@ -17,7 +17,7 @@ The critical asymmetry:
         -> costs confidence, or steps DOWN one level. Never terminal.
 
 That distinction is the whole design. V1 collapsed the two and purged good
-addresses on a bad network day — including three we had already successfully
+addresses on a bad network day â€” including three we had already successfully
 delivered to.
 
 Nothing here overwrites history. Every transition appends a TRUST_TRANSITION
@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-# ── States ────────────────────────────────────────────────────────────────
+# â”€â”€ States â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 UNSEEN, DISCOVERED, VALIDATED = "UNSEEN", "DISCOVERED", "VALIDATED"
 VERIFIED, TRUSTED, ACTIVE = "VERIFIED", "TRUSTED", "ACTIVE"
 BOUNCED, INVALID, PURGED, EXPIRED = "BOUNCED", "INVALID", "PURGED", "EXPIRED"
@@ -40,30 +40,31 @@ STATES = (UNSEEN, DISCOVERED, VALIDATED, VERIFIED, TRUSTED, ACTIVE,
 RANK = {UNSEEN: 0, DISCOVERED: 1, VALIDATED: 2, VERIFIED: 3, TRUSTED: 4, ACTIVE: 5}
 
 # Permissions. These three tuples are the ONLY place sending rights are
-# decided — V1 had the same question answered in three modules and they drifted
+# decided â€” V1 had the same question answered in three modules and they drifted
 # until the dashboard advertised addresses the sender refused.
+# Validated emails (passed technical validation: syntax, MX, SMTP) are authorized for outreach.
 MAY_SEND = (VALIDATED, VERIFIED, TRUSTED, ACTIVE)
 MAY_DRAFT = (DISCOVERED, VALIDATED, VERIFIED, TRUSTED, ACTIVE)
-MAY_DRAFT_ONLY = (DISCOVERED,)   # VALIDATED is now eligible for autonomous email
+MAY_DRAFT_ONLY = (DISCOVERED,)   # draft but NOT send (unproven discovery)
 MAY_NEVER_SEND = (UNSEEN, BOUNCED, INVALID, PURGED, EXPIRED)
 
 CONFIDENCE_FLOOR = 40      # trust grants permission; confidence earns it
 TERMINAL = (PURGED,)                      # only fabrication is unrecoverable
 
 # Time-to-live per level. Past this, a contact goes EXPIRED and must be
-# revalidated before it can be used again. It is NOT destroyed — an address
+# revalidated before it can be used again. It is NOT destroyed â€” an address
 # nobody has touched in a year is stale, not fake.
 TTL_DAYS = {DISCOVERED: 90, VALIDATED: 180, VERIFIED: 365, TRUSTED: 730,
             ACTIVE: 30}      # ACTIVE must stay earned, not decay into a lie
 
-# ── Confidence ────────────────────────────────────────────────────────────
+# â”€â”€ Confidence â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Separate axis from trust. Trust says what we are ALLOWED to do; confidence
 # says how sure we are. A VERIFIED contact at confidence 51 and one at 94 have
 # the same permissions and very different risk.
 EVIDENCE_WEIGHT = {
     # FOUNDER_CALL is 45, not 30. At 30 it sat below the confidence floor of 40,
     # so an address the founder personally heard the buyer dictate was VERIFIED
-    # and still not sendable — the strongest routine evidence in the system
+    # and still not sendable â€” the strongest routine evidence in the system
     # losing to a website listing plus a DNS lookup. A human at the business
     # saying "send it here" is worth more than any crawl.
     "WEBSITE": 10, "MX": 10, "SMTP": 15, "FOUNDER_CALL": 45, "EMAIL_REPLY": 40,
@@ -100,16 +101,38 @@ def may_send(lead) -> tuple[bool, str]:
     t = normalise(getattr(lead, "email_trust", None))
     if not (getattr(lead, "email", "") or "").strip():
         return False, "no address on file"
+    from app.services.supplier_guard import is_supplier as _is_sup
+    if _is_sup(lead)[0]:
+        return False, "supplier/vendor"
     if t in MAY_NEVER_SEND:
-        return False, f"{t} — may never send" + (
+        return False, f"{t} â€” may never send" + (
             "; revalidate first" if t == EXPIRED else "")
     if t in MAY_DRAFT_ONLY:
-        return False, f"{t} — may draft, not send"
+        return False, f"{t} â€” may draft, not send"
     if t not in MAY_SEND:
         return False, t
+    # Confidence is advisory only; technical trust state remains the send authority.
+    src = (getattr(lead, "email_source", "") or "").upper()
+    # 13 Oct: an email heard on a call (speech-to-text) is never used by
+    # automation. Only a founder-approved catalogue draft may send to it.
+    if src == "CALL_SPEECH" and not getattr(lead, "email_approved_by_founder", False):
+        return False, "CALL_SPEECH - call-captured email; founder-approved catalogue draft only"
+    if src in {"GUESSED", "FABRICATED", "SYNTHETIC"}:
+        return False, f"{src} - prohibited contact provenance"
+    # 4 Nov 2026 (Hiten approved): a verifier verdict of INVALID/UNDELIVERABLE
+    # or a failed MX check is never overridden by trust state (1537 Gupta
+    # General Store was INVALID, mx_valid=0, yet VERIFIED and emailed).
+    # email_mx_valid defaults to 0 before any verifier run, so "no MX" is read
+    # only once the verifier has actually run (status other than UNVERIFIED);
+    # never-verified rows still face the live MX check in send_email().
+    _vs = (getattr(lead, "email_verification_status", "") or "").upper()
+    if _vs in {"INVALID", "UNDELIVERABLE"} \
+            or (_vs not in {"", "UNVERIFIED"} and getattr(lead, "email_mx_valid", 1) in (0, False)):
+        return False, "verifier says INVALID / no MX - revalidate first"
+    # Low-confidence contacts may send when every other safety gate passes.
     c = getattr(lead, "email_confidence", None)
     if c is not None and int(c) < CONFIDENCE_FLOOR:
-        return False, f"{t} but confidence {c} < {CONFIDENCE_FLOOR}"
+        return True, f"{t} but low confidence {c}; permitted by autonomous outreach policy"
     return True, t
 
 
@@ -205,7 +228,7 @@ def confidence_for(lead, db) -> dict:
         elif e.event_type == "SAMPLE_REQUESTED":
             w = ("SAMPLE_REQUEST", EVIDENCE_WEIGHT["SAMPLE_REQUEST"])
         elif e.event_type in ("EMAIL_BOUNCED", "HARD_BOUNCE"):
-            # One bounce kind is enough — stacking destroyed recoverable scores.
+            # One bounce kind is enough â€” stacking destroyed recoverable scores.
             if "BOUNCE" not in seen:
                 seen.add("BOUNCE")
                 score += PENALTY["BOUNCE"]
@@ -213,7 +236,7 @@ def confidence_for(lead, db) -> dict:
             continue
         elif e.event_type == "OUT_OF_BAND_MODIFICATION":
             # Integrity sweeps log fingerprint drift as OUT_OF_BAND. That is
-            # bookkeeping, not a human rewriting the address — do not punish
+            # bookkeeping, not a human rewriting the address â€” do not punish
             # MX/website-proven contacts with MANUAL_EDIT -35 for it.
             # Only real external address edits (non-SYSTEM actor, or payload
             # showing an address change) count, and only once.
@@ -243,7 +266,7 @@ def confidence_for(lead, db) -> dict:
 
     # Technical validation is evidence too. Leaving it out scored every
     # website-published address at 10 and the confidence floor then blocked 45
-    # perfectly good contacts — the scorer disagreeing with the state machine
+    # perfectly good contacts â€” the scorer disagreeing with the state machine
     # that had just promoted them. Weights per spec: syntax 5, MX 10, SMTP 15.
     tech = {}
     for e in evs:
@@ -307,7 +330,7 @@ def evaluate(lead, db, verify=True) -> dict:
     score, last = conf["confidence"], conf["last_activity"]
     src = (getattr(lead, "email_source", "") or "").upper()
 
-    # ── conclusive negatives first — these are the only terminal moves ─────
+    # â”€â”€ conclusive negatives first â€” these are the only terminal moves â”€â”€â”€â”€â”€
     for e in evs:
         if e.event_type in ("EMAIL_BOUNCED", "HARD_BOUNCE"):
             code = str((e.payload or {}).get("code", ""))
@@ -321,7 +344,7 @@ def evaluate(lead, db, verify=True) -> dict:
                           ["NXDOMAIN"], src, db, 0):
                 return {"moved": True, "state": PURGED, "reason": "NXDOMAIN"}
 
-    # ── upward: evidence promotes ─────────────────────────────────────────
+    # â”€â”€ upward: evidence promotes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if n["replies"] >= 1 or any(e.event_type in REPLY_EVENTS for e in evs):
         # The buyer answered. Nothing a verifier says outranks that.
         target = ACTIVE if (last and (_now() - last).days <= 30) else TRUSTED
@@ -342,12 +365,12 @@ def evaluate(lead, db, verify=True) -> dict:
         # its own site IS ownership evidence; that is what "verified" means
         # here, not that a verifier liked the spelling.
         if _is_shared_inbox(lead, db):
-            # A real address, so it validates — but one inbox reaching 26 More
+            # A real address, so it validates â€” but one inbox reaching 26 More
             # Supermarket branches is ONE relationship, not 26 send permissions.
             # Capped at draft-only until a human at a specific branch replies,
             # which is the only thing that proves the branch is reachable here.
             if frm != VALIDATED:
-                transition(lead, VALIDATED, "shared/chain inbox — one "
+                transition(lead, VALIDATED, "shared/chain inbox â€” one "
                            "relationship, not one per branch",
                            ["address appears on multiple businesses"], src, db,
                            score)
@@ -378,7 +401,7 @@ def evaluate(lead, db, verify=True) -> dict:
                            [why], src, db, score)
                 return {"moved": True, "state": VALIDATED, "reason": why}
 
-    # ── downward: decay, never destruction ────────────────────────────────
+    # â”€â”€ downward: decay, never destruction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     ttl = TTL_DAYS.get(frm)
     if ttl and last and (_now() - last).days > ttl and frm not in (EXPIRED,):
         transition(lead, EXPIRED,
@@ -394,7 +417,7 @@ def _technically_ok(lead) -> tuple[bool, str]:
     """
     Syntax + MX + SMTP. Returns (conclusive_pass, why).
 
-    A timeout or greylist returns False with a reason that says so — the
+    A timeout or greylist returns False with a reason that says so â€” the
     caller must treat that as 'unknown', never as 'bad'. This is the exact
     seam where V1 lost good addresses.
     """
@@ -403,7 +426,7 @@ def _technically_ok(lead) -> tuple[bool, str]:
         v = verify_email(lead.email, lead.company or "",
                          getattr(lead, "division", "") or "", lead.website or "")
     except Exception as e:
-        return False, f"verifier unavailable ({e.__class__.__name__}) — inconclusive"
+        return False, f"verifier unavailable ({e.__class__.__name__}) â€” inconclusive"
     st = (v.get("status") or "UNVERIFIED").upper()
     # stash for the transition record so confidence can see what was checked
     lead._tech = {"syntax_ok": st != "INVALID", "mx_ok": bool(v.get("mx_valid")),
@@ -415,7 +438,7 @@ def _technically_ok(lead) -> tuple[bool, str]:
     if st == "INVALID":
         return False, "mailbox rejected"
     if st == "UNVERIFIED":
-        return False, "inconclusive — server would not confirm"
+        return False, "inconclusive â€” server would not confirm"
     return True, f"{st} confidence {v.get('confidence')}"
 
 
@@ -480,7 +503,7 @@ def card(lead, db) -> dict:
     elif ok:
         nxt = "safe to send"
     elif t in MAY_DRAFT_ONLY:
-        nxt = "draft only — needs business evidence to send"
+        nxt = "draft only â€” needs business evidence to send"
     else:
         nxt = "do not contact on this address"
     risk = ("high" if c["confidence"] < 40 else
@@ -508,7 +531,7 @@ def _is_shared_inbox(lead, db) -> bool:
     identify THIS business. support@gmail.com belongs to nobody and verifies
     perfectly; hello@more.in belongs to a chain, not to the Ludhiana branch.
     An earlier version of this check took its arguments in the wrong order,
-    threw on every call, and had its exception swallowed — so it silently
+    threw on every call, and had its exception swallowed â€” so it silently
     approved all 26. Hence: no try/except here, and the count is a plain query.
     """
     from app.models.models import B2BLead
@@ -522,7 +545,7 @@ def _is_shared_inbox(lead, db) -> bool:
         B2BLead.email == lead.email, B2BLead.id != lead.id).count() > 0
 
 
-# ── Event-driven entry points ─────────────────────────────────────────────
+# â”€â”€ Event-driven entry points â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # The CRM must never need a manual DB edit. Every real-world occurrence that
 # carries evidence has a function here, and each one is the ONLY way that kind
 # of evidence enters the system.
@@ -566,11 +589,10 @@ def on_delivery(lead, db, delivered: bool = True, code: str = "") -> str:
             transition(lead, BOUNCED, f"hard bounce {code}", [code], "SMTP", db, 0)
             set_confidence(lead, db)
             return BOUNCED
-        return soft_demote(lead, db, f"soft failure {code} — not conclusive")
-    frm = normalise(getattr(lead, "email_trust", None))
-    if frm == VALIDATED:
-        transition(lead, VERIFIED, "SMTP accepted the message", ["delivered"],
-                   "DELIVERED", db)
+        return soft_demote(lead, db, f"soft failure {code} â€” not conclusive")
+    # 4 Nov 2026 (Hiten approved): SMTP acceptance is not delivery (bounces
+    # arrive later), so a send no longer promotes VALIDATED -> VERIFIED or
+    # stamps email_source="DELIVERED". Only a reply / founder / business event does.
     set_confidence(lead, db)
     return normalise(getattr(lead, "email_trust", None))
 
@@ -587,7 +609,7 @@ def on_business_event(lead, db, kind: str, detail: dict | None = None) -> str:
 def soft_demote(lead, db, reason: str) -> str:
     """
     One rung down, never to a terminal state. A greylist, a timeout, a website
-    that changed its contact page — none of those prove the address is fake.
+    that changed its contact page â€” none of those prove the address is fake.
     """
     step = {TRUSTED: VERIFIED, ACTIVE: VERIFIED, VERIFIED: VALIDATED,
             VALIDATED: DISCOVERED, DISCOVERED: DISCOVERED}
@@ -618,7 +640,7 @@ def set_confidence(lead, db) -> int:
 
 def replied_businesses(db, limit: int = 50) -> list[dict]:
     """
-    Every business that has answered us, newest first — for the founder's
+    Every business that has answered us, newest first â€” for the founder's
     action list. A reply is the only event in this system that is worth
     interrupting the founder's day for, so it gets its own surface rather than
     being buried among discovery counts.

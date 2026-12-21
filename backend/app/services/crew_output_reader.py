@@ -12,7 +12,7 @@ from app.services.crm_tracker import CRMTrackerService
 
 OUTPUT_JSON = Path(os.getenv(
     "CREW_OUTPUT_PATH",
-    r"C:\Users\hiten\Desktop\ppp\claude\CODE\purity_beans_ai\run_output.json"
+    __import__("os").getenv("CREW_OUTPUT_PATH", "/opt/purity-revenue-os/ppp/run_output.json")
 ))
 
 

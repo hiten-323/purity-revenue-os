@@ -35,6 +35,15 @@ class Lead:
         self.do_not_call = kw.get("do_not_call", False)
 
 
+def _healthy_sidecar():
+    return {
+        "ok": True,
+        "dispatch_mode": "live",
+        "live": True,
+        "dispatch_pause": {"paused": False},
+    }
+
+
 # ------------------------------------------------------------ configuration --
 
 def test_disabled_by_default(monkeypatch):
@@ -73,7 +82,12 @@ def test_adapter_does_not_re_check_consent(monkeypatch):
     already decided upstream by founder_call_pipeline."""
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
-    monkeypatch.setattr(nv, "_request", lambda *a, **k: (200, {"id": "clx1"}))
+    monkeypatch.setattr(
+        nv, "_request",
+        lambda method, path, payload=None: (
+            (200, _healthy_sidecar()) if path == "/health" else (200, {"id": "clx1"})
+        ),
+    )
 
     result = nv.place_call("+91-98765-43210")
     assert result.placed is True
@@ -85,14 +99,63 @@ def test_dry_run_never_dispatches(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
 
-    def explode(*a, **k):
-        raise AssertionError("dry run made a network request")
-    monkeypatch.setattr(nv, "_request", explode)
+    def fake_request(method, path, payload=None):
+        if method == "GET" and path == "/health":
+            return 200, _healthy_sidecar()
+        raise AssertionError("dry run attempted an outbound dispatch")
+    monkeypatch.setattr(nv, "_request", fake_request)
 
     result = nv.place_call("+91-98765-43210", dry_run=True)
     assert result.placed is False
     assert "dry run" in result.error
     assert result.raw["payload"]["phone"] == "+91-98765-43210"
+
+
+def test_dispatch_pause_is_unhealthy_even_when_sidecar_is_live(monkeypatch):
+    monkeypatch.setenv("NURAVEDA_ENABLED", "1")
+    monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
+    paused = {
+        "ok": True,
+        "dispatch_mode": "live",
+        "live": True,
+        "dispatch_pause": {
+            "paused": True,
+            "kind": "credits",
+            "reason": "Sarvam TTS HTTP 402: No credits available",
+        },
+    }
+    monkeypatch.setattr(nv, "_request", lambda method, path, payload=None: (200, paused))
+    status = nv.health()
+    assert status["reachable"] is True
+    assert status["dispatch_paused"] is True
+    assert status["healthy"] is False
+    assert status["operational"] is False
+    assert status["state"] == "paused"
+    ok, detail = nv.config_status()
+    assert ok is False
+    assert "dispatch paused (credits)" in detail
+
+
+def test_dispatch_pause_blocks_post_before_any_call_is_queued(monkeypatch):
+    monkeypatch.setenv("NURAVEDA_ENABLED", "1")
+    monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
+    seen = []
+    paused = {
+        "ok": True,
+        "dispatch_mode": "live",
+        "live": True,
+        "dispatch_pause": {"paused": True, "kind": "credits", "reason": "TTS credits exhausted"},
+    }
+    def fake_request(method, path, payload=None):
+        seen.append((method, path))
+        if path == "/health":
+            return 200, paused
+        return 200, {"id": "must-not-be-queued"}
+    monkeypatch.setattr(nv, "_request", fake_request)
+    result = nv.place_call("+91-98765-43210")
+    assert result.placed is False
+    assert "dispatch paused" in result.error
+    assert ("POST", "/calls/dispatch") not in seen
 
 
 def test_missing_phone_is_refused():
@@ -105,7 +168,12 @@ def test_ok_without_an_id_is_not_a_placed_call(monkeypatch):
     adapter had to learn."""
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
-    monkeypatch.setattr(nv, "_request", lambda *a, **k: (200, {"ok": True}))
+    monkeypatch.setattr(
+        nv, "_request",
+        lambda method, path, payload=None: (
+            (200, _healthy_sidecar()) if path == "/health" else (200, {"ok": True})
+        ),
+    )
 
     result = nv.place_call("+91-98765-43210")
     assert result.placed is False, "a 200 with no call id was treated as a placed call"
@@ -114,8 +182,13 @@ def test_ok_without_an_id_is_not_a_placed_call(monkeypatch):
 def test_a_real_dispatch_is_reported_as_placed(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
-    monkeypatch.setattr(nv, "_request", lambda *a, **k: (
-        200, {"ok": True, "id": "clx123", "scheduledAt": "2026-09-09T10:00:00Z"}))
+    monkeypatch.setattr(
+        nv, "_request",
+        lambda method, path, payload=None: (
+            (200, _healthy_sidecar()) if path == "/health"
+            else (200, {"ok": True, "id": "clx123", "scheduledAt": "2026-09-09T10:00:00Z"})
+        ),
+    )
 
     result = nv.place_call("+91-98765-43210")
     assert result.placed is True
@@ -130,8 +203,12 @@ def test_caller_supplied_idempotency_key_is_used(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     seen = []
-    monkeypatch.setattr(nv, "_request",
-                        lambda m, p, payload=None: (seen.append(payload), (200, {"id": "a"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, _healthy_sidecar()
+        seen.append(payload)
+        return 200, {"id": "a"}
+    monkeypatch.setattr(nv, "_request", fake_request)
 
     nv.place_call("+91-98765-43210", idempotency_key="purity-lead-42-20260909")
     assert seen[0]["idempotencyKey"] == "purity-lead-42-20260909"
@@ -143,8 +220,12 @@ def test_a_bare_call_still_dedupes_within_a_day(monkeypatch):
     monkeypatch.setenv("NURAVEDA_ENABLED", "1")
     monkeypatch.setenv("NURAVEDA_TOOL_SECRET", "x")
     seen = []
-    monkeypatch.setattr(nv, "_request",
-                        lambda m, p, payload=None: (seen.append(payload), (200, {"id": "a"}))[1])
+    def fake_request(method, path, payload=None):
+        if path == "/health":
+            return 200, _healthy_sidecar()
+        seen.append(payload)
+        return 200, {"id": "a"}
+    monkeypatch.setattr(nv, "_request", fake_request)
 
     nv.place_call("+91 98765 43210")
     nv.place_call("098765-43210")        # same number, written differently
@@ -159,3 +240,22 @@ def test_unreachable_service_is_a_status_not_a_crash(monkeypatch):
     result = nv.place_call("+91-98765-43210")
     assert result.placed is False
     assert result.error
+
+
+
+
+def test_explicit_null_dispatch_pause_means_clear_but_missing_field_fails_closed(monkeypatch):
+    body = {'ok': True, 'dispatch_mode': 'live', 'live': True, 'dispatch_pause': None}
+    monkeypatch.setattr(nv, '_request', lambda method, path, payload=None: (200, body))
+    status = nv.health()
+    assert status['reachable'] is True
+    assert status['dispatch_pause_known'] is True
+    assert status['dispatch_paused'] is False
+    assert status['healthy'] is True
+    assert status['operational'] is True
+
+    body.pop('dispatch_pause')
+    status = nv.health()
+    assert status['dispatch_pause_known'] is False
+    assert status['healthy'] is False
+    assert status['operational'] is False

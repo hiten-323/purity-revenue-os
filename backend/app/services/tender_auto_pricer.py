@@ -35,7 +35,7 @@ BASE_PRICE_PER_KG = {
     "Ultra Blend": 1050.0,  # Premium Blend
     "default": 850.0,
 }
-MAX_DISCOUNT_PCT = 15.0
+MAX_DISCOUNT_PCT = 12.0
 
 
 def _days_since(dt: datetime) -> int:
@@ -58,7 +58,7 @@ def _build_proposal_text(lead: B2BLead, discount_pct: float, tier_label: str) ->
     annual_value = round(monthly_value * 12, 2)
 
     urgency_line = {
-        "FINAL_OFFER":  "This is our final offer — pricing valid for 48 hours only.",
+        "FINAL_OFFER":  "This is our final offer — pricing valid for 3 days.",
         "LAST_CHANCE":  "Last chance to lock in this rate before it reverts to standard pricing.",
         "URGENT":       "We have reserved stock at this rate until end of week.",
         "FOLLOW_UP":    "We wanted to follow up on our proposal and offer an additional saving.",
@@ -80,15 +80,14 @@ Monthly Value: Rs {monthly_value:,.0f}
 Annual Contract Value: Rs {annual_value:,.0f}
 
 Why Purity Beans:
-- No artificial flavours. Ultra Blend is 80% Arabica / 20% chicory and is not a pure coffee
-- 25% trade + 5% cash discount on MRP (up to 30%), direct factory rates, any quantity / no MOQ
-- GeM-registered supplier (UDYAM-PB-XXXX)
-- 7-day delivery guarantee across Punjab/Haryana
-- Flexible payment: 30-day credit on orders above Rs 10,000/month
+{'- No artificial flavours' if 'ultra' in str(product).lower() else '- No artificial flavours, no chicory - pure coffee'}
+- Registered supplier (Pure Pantry Provisions, Proprietorship)
+- Freight at actuals, borne by the buyer; dispatch timing confirmed against stock
+- Quote valid for 3 days; payment terms as agreed on order confirmation
 
 {urgency_line}
 
-To accept: reply to this email or call +91-XXXXXXXXXX
+To accept: reply to this email.
 Hiten Jain | Pure Pantry Provisions
 connect@purepantryprovisions.com
 """
